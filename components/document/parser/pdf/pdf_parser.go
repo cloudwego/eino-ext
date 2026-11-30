@@ -72,14 +72,16 @@ func (pp *PDFParser) Parse(ctx context.Context, reader io.Reader, opts ...parser
 		buf     bytes.Buffer
 		toPages = specificOpts.toPages != nil && *specificOpts.toPages
 	)
-	fonts := make(map[string]*pdf.Font)
 	for i := 1; i <= pages; i++ {
 		p := f.Page(i)
+		// Font resource names (/F0, /F1, ...) are only unique within a page: the
+		// same name may point to different fonts on different pages. Caching the
+		// fonts document-wide decodes later pages with another page's ToUnicode
+		// cmap, which yields wrong characters without any error.
+		fonts := make(map[string]*pdf.Font)
 		for _, name := range p.Fonts() { // cache fonts so we don't continually parse charmap
-			if _, ok := fonts[name]; !ok {
-				font := p.Font(name)
-				fonts[name] = &font
-			}
+			font := p.Font(name)
+			fonts[name] = &font
 		}
 		text, err := p.GetPlainText(fonts)
 		if err != nil {
