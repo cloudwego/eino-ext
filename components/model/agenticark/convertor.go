@@ -1902,6 +1902,7 @@ func toResponseMetaExtension(resp *responses.ResponseObject) *ResponseMetaExtens
 		Thinking:           thinking,
 		ExpireAt:           resp.ExpireAt,
 		ServiceTier:        serviceTier,
+		PromptCacheKey:     resp.GetPromptCacheKey(),
 	}
 
 	return extension
