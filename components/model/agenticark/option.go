@@ -23,6 +23,8 @@ import (
 )
 
 type arkOptions struct {
+	serviceTier       *responses.ResponsesServiceTier_Enum
+	promptCacheKey    string
 	reasoning         *responses.ResponsesReasoning
 	thinking          *responses.ResponsesThinking
 	maxToolCalls      *int64
@@ -37,6 +39,21 @@ type arkOptions struct {
 
 	headPreviousResponseID *string
 	expireAtSec            *int64
+}
+
+// WithServiceTier overrides Config.ServiceTier for this request.
+func WithServiceTier(serviceTier responses.ResponsesServiceTier_Enum) model.Option {
+	return model.WrapImplSpecificOptFn(func(o *arkOptions) {
+		o.serviceTier = &serviceTier
+	})
+}
+
+// WithPromptCacheKey overrides the configured key for one request.
+// An empty key clears it for that request.
+func WithPromptCacheKey(key string) model.Option {
+	return model.WrapImplSpecificOptFn(func(o *arkOptions) {
+		o.promptCacheKey = key
+	})
 }
 
 // WithHeadPreviousResponseID sets a response ID from a previous ResponsesAPI call.

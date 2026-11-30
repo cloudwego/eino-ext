@@ -131,8 +131,13 @@ type Config struct {
     TopP *float32
 
     // ServiceTier 指定请求使用的服务层级。
+    // 可通过 WithServiceTier 在单次请求中覆盖。
     // 可选。
     ServiceTier *responses.ResponsesServiceTier_Enum
+
+    // PromptCacheKey 是隐式缓存的可选路由标识。
+    // 空字符串表示请求中省略该标识。
+    PromptCacheKey string
 
     // Text 指定文本生成配置选项。
     // 可选。
@@ -199,7 +204,8 @@ type ResponseMetaExtension struct {
 	PreviousResponseID string             // 多轮链路中上一条响应的 ID
 	Thinking           *ResponseThinking  // 服务端上报的思考模式
 	ExpireAt           *int64             // 缓存响应过期的 Unix 时间戳
-	ServiceTier        ServiceTier        // auto / default
+	ServiceTier        ServiceTier        // auto / default / fast
+	PromptCacheKey     string             // 服务端返回的缓存路由标识，未返回时为空
 	StreamingError     *StreamingResponseError // 流式过程中暴露的错误
 }
 ```
