@@ -90,6 +90,21 @@ func main() {
 }
 ```
 
+## 响应额外字段
+
+在 `Generate` 或 `Stream` 调用中使用 `WithResponseExtraFields`，可以保留自定义 Messages API 端点返回的未知顶层字段。默认不保留额外响应字段；不传键名时保留全部额外字段，传入键名时只保留指定字段。
+
+```go
+msg, err := am.Generate(ctx, input, agenticclaude.WithResponseExtraFields("trace_id", "metadata"))
+if err != nil {
+    return err
+}
+fields := agenticclaude.GetResponseExtraFields(msg)
+// 每个值都是原始 JSON 文本，字符串值也保留引号。
+```
+
+流式调用读取会生成消息片段的事件中的额外字段。通过 `schema.ConcatAgenticMessages` 合并片段时，每个字段保留最后一次出现的值。消息经 JSON 序列化和反序列化后，仍可读取这些字段。
+
 ## 配置
 
 可以通过 `agenticclaude.Config` 结构体对 `AgenticModel` 进行配置：
