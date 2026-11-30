@@ -265,6 +265,20 @@ func Test_Stream(t *testing.T) {
 	})
 }
 
+func TestToEinoMessageToolCallIDs(t *testing.T) {
+	call := api.ToolCall{Function: api.ToolCallFunction{Name: "lookup"}}
+	seen := make(map[string]bool)
+	for _, batch := range [][]api.ToolCall{{call, call}, {call}} {
+		msg := toEinoMessage(api.ChatResponse{Message: api.Message{ToolCalls: batch}})
+		assert.Len(t, msg.ToolCalls, len(batch))
+		for _, tc := range msg.ToolCalls {
+			assert.NotEmpty(t, tc.ID)
+			assert.NotContains(t, seen, tc.ID)
+			seen[tc.ID] = true
+		}
+	}
+}
+
 func TestBindTools(t *testing.T) {
 
 	t.Run("chat model bind tools", func(t *testing.T) {
