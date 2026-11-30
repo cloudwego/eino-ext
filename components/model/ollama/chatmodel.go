@@ -30,6 +30,7 @@ import (
 
 	"github.com/eino-contrib/jsonschema"
 	"github.com/eino-contrib/ollama/api"
+	"github.com/google/uuid"
 
 	"github.com/cloudwego/eino/callbacks"
 	"github.com/cloudwego/eino/components"
@@ -461,7 +462,9 @@ func toEinoMessage(resp api.ChatResponse) *schema.Message {
 	var toolCalls []schema.ToolCall
 	for _, toolCall := range resp.Message.ToolCalls {
 		arguments := toolCall.Function.Arguments.String()
+		// The native API returns complete tool calls without IDs.
 		toolCalls = append(toolCalls, schema.ToolCall{
+			ID:   uuid.NewString(),
 			Type: "function",
 			Function: schema.FunctionCall{
 				Name:      toolCall.Function.Name,
