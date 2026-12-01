@@ -34,6 +34,8 @@ type ResponseMetaExtension struct {
 	Thinking           *ResponseThinking  `json:"thinking,omitempty" mapstructure:"thinking,omitempty"`
 	ExpireAt           *int64             `json:"expire_at,omitempty" mapstructure:"expire_at,omitempty"`
 	ServiceTier        ServiceTier        `json:"service_tier,omitempty" mapstructure:"service_tier,omitempty"`
+	// PromptCacheKey is the key returned by Ark; empty when absent.
+	PromptCacheKey string `json:"prompt_cache_key,omitempty" mapstructure:"prompt_cache_key,omitempty"`
 
 	StreamingError *StreamingResponseError `json:"streaming_error,omitempty" mapstructure:"streaming_error,omitempty"`
 }
@@ -331,6 +333,9 @@ func concatResponseMetaExtensions(chunks []*ResponseMetaExtension) (ret *Respons
 		}
 		if chunk.ServiceTier != "" {
 			ret.ServiceTier = chunk.ServiceTier
+		}
+		if chunk.PromptCacheKey != "" {
+			ret.PromptCacheKey = chunk.PromptCacheKey
 		}
 		if chunk.StreamingError != nil {
 			ret.StreamingError = chunk.StreamingError
