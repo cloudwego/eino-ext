@@ -223,10 +223,6 @@ func (s *splitter) mergeSplits(splits []string, separator string, chunkSize int,
 }
 
 func (s *splitter) shouldPop(total, splitLen, separatorLen, currentDocLen int) bool {
-	docsNeededToAddSep := 2
-	if currentDocLen < docsNeededToAddSep {
-		separatorLen = 0
-	}
 	if s.keepType == KeepTypeNone {
 		return currentDocLen > 0 && (total > s.overlap || (total+splitLen+separatorLen > s.chunkSize && total > 0))
 	}
