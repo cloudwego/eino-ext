@@ -1450,6 +1450,13 @@ func convOutputMessage(resp *anthropic.Message) (*schema.Message, error) {
 	}
 
 	setCacheCreationInputTokens(message, int(resp.Usage.CacheCreationInputTokens))
+	cacheCreation := resp.Usage.CacheCreation
+	if cacheCreation.JSON.Ephemeral5mInputTokens.Valid() {
+		setMsgExtra(message, cacheCreationTokensKey(CacheTTL5m), int(cacheCreation.Ephemeral5mInputTokens))
+	}
+	if cacheCreation.JSON.Ephemeral1hInputTokens.Valid() {
+		setMsgExtra(message, cacheCreationTokensKey(CacheTTL1h), int(cacheCreation.Ephemeral1hInputTokens))
+	}
 
 	streamCtx := &streamContext{}
 	for _, item := range resp.Content {
