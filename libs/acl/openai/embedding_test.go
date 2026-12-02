@@ -18,11 +18,15 @@ package openai
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/bytedance/mockey"
 	"github.com/meguminnnnnnnnn/go-openai"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestEmbedStrings(t *testing.T) {
@@ -60,4 +64,38 @@ func TestEmbedStrings(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Len(t, embeddings, 1)
 	assert.Equal(t, []float64{1, 2, 3}, embeddings[0])
+}
+
+func TestEmbedStringsUsesResponseIndices(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+		want [][]float64
+	}{
+		{
+			name: "out of order",
+			data: `[{"index":1,"embedding":[2]},{"index":0,"embedding":[1]}]`,
+			want: [][]float64{{1}, {2}},
+		},
+		{
+			name: "indices omitted",
+			data: `[{"embedding":[2]},{"embedding":[1]}]`,
+			want: [][]float64{{2}, {1}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"object":"list","data":`+tc.data+`}`)
+			}))
+			defer server.Close()
+
+			ctx := context.Background()
+			client, err := NewEmbeddingClient(ctx, &EmbeddingConfig{BaseURL: server.URL, Model: "embedding-test", HTTPClient: server.Client()})
+			require.NoError(t, err)
+			embeddings, err := client.EmbedStrings(ctx, []string{"first", "second"})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, embeddings)
+		})
+	}
 }
