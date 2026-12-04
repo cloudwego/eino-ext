@@ -61,6 +61,7 @@ ToolName string `json:"tool_name"` // optional, default is "bing_search"
 ToolDesc string `json:"tool_desc"` // optional, default is "search web for information by bing"
 
 APIKey     string     `json:"api_key"`     // required
+BaseURL    string     `json:"base_url"`    // optional, default: "https://api.bing.microsoft.com/v7.0/search"
 Region     Region     `json:"region"`      // optional, default: ""
 MaxResults int        `json:"max_results"` // optional, default: 10
 SafeSearch SafeSearch `json:"safe_search"` // optional, default: SafeSearchModerate
