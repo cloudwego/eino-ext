@@ -24,10 +24,12 @@ import (
 
 type blockExtraItemID string
 type blockExtraItemStatus string
+type blockExtraItemPhase string
 
 const (
 	itemIDKey            = "openai-item-id"
 	itemStatusKey        = "openai-item-status"
+	itemPhaseKey         = "openai-item-phase"
 	isToolSearchToolCall = "openai-tool-search-tool-call"
 	toolCallNamespaceKey = "openai-tool-call-namespace"
 )
@@ -64,6 +66,19 @@ func GetItemStatus(block *schema.ContentBlock) (string, bool) {
 	}
 	itemStatusStr, ok := getBlockExtraValue[string](block, itemStatusKey)
 	return itemStatusStr, ok
+}
+
+func setItemPhase(block *schema.ContentBlock, phase string) {
+	setBlockExtraValue(block, itemPhaseKey, blockExtraItemPhase(phase))
+}
+
+func GetItemPhase(block *schema.ContentBlock) (string, bool) {
+	itemPhase, ok := getBlockExtraValue[blockExtraItemPhase](block, itemPhaseKey)
+	if ok {
+		return string(itemPhase), true
+	}
+	itemPhaseStr, ok := getBlockExtraValue[string](block, itemPhaseKey)
+	return itemPhaseStr, ok
 }
 
 func setToolSearchToolCall(block *schema.ContentBlock) {
