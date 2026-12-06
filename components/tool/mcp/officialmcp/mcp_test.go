@@ -33,6 +33,20 @@ import (
 
 var testImpl = &mcp.Implementation{Name: "test", Version: "v1.0.0"}
 
+func TestEnsureObjectSchemaProperties(t *testing.T) {
+	objectSchema, err := ensureObjectSchemaProperties([]byte(`{"type":"object"}`))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"type":"object","properties":{}}`, string(objectSchema))
+
+	existingProperties, err := ensureObjectSchemaProperties([]byte(`{"type":"object","properties":{"name":{"type":"string"}}}`))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"type":"object","properties":{"name":{"type":"string"}}}`, string(existingProperties))
+
+	arraySchema, err := ensureObjectSchemaProperties([]byte(`{"type":"array"}`))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"type":"array"}`, string(arraySchema))
+}
+
 type SayHiParams struct {
 	Name string `json:"name"`
 }
