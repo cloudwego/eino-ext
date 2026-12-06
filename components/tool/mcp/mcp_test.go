@@ -63,6 +63,12 @@ func TestTool(t *testing.T) {
 		})
 		assert.NoError(t, err)
 		assert.Equal(t, 1, len(tools))
+		info, err := tools[0].Info(ctx)
+		assert.NoError(t, err)
+		inputSchema, err := info.ParamsOneOf.ToJSONSchema()
+		assert.NoError(t, err)
+		assert.NotNil(t, inputSchema.Properties)
+		assert.Equal(t, 0, inputSchema.Properties.Len())
 		result, err := tools[0].(tool.InvokableTool).InvokableRun(ctx, "")
 		assert.NoError(t, err)
 		assert.Equal(t, "{\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}", result)
@@ -145,6 +151,9 @@ func (m *mockMCPClient) ListTools(ctx context.Context, request mcp.ListToolsRequ
 			{
 				Name:        "name2",
 				Description: "description",
+				InputSchema: mcp.ToolInputSchema{
+					Type: "object",
+				},
 			},
 		},
 	}, nil
