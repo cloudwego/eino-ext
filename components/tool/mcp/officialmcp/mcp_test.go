@@ -478,3 +478,35 @@ func TestIsConnectionError(t *testing.T) {
 	assert.True(t, IsConnectionError(&Error{Kind: ErrorKindConnection}))
 	assert.False(t, IsConnectionError(&Error{Kind: ErrorKindCallTool}))
 }
+
+func TestInvokableRunEmptyArgumentsDefaultsToEmptyObject(t *testing.T) {
+	ctx := context.Background()
+	
+	server := mcp.NewServer(testImpl, nil)
+	client := mcp.NewClient(testImpl, nil)
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Connect(ctx, serverTransport, nil)
+	require.NoError(t, err)
+	defer serverSession.Close()
+	clientSession, err := client.Connect(ctx, clientTransport, nil)
+	require.NoError(t, err)
+	defer clientSession.Close()
+		
+	mcp.AddTool(server, &mcp.Tool{Name: "ping", Description: "no-arg ping"}, func(ctx context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{
+				&mcp.TextContent{Text: "pong"},
+			},
+		}, nil, nil
+	})
+		
+	tools, err := GetTools(ctx, &Config{Cli: clientSession})
+	require.NoError(t, err)
+	require.Len(t, tools, 1)
+	
+	for _, args := range []string{"", "   ", "\t\n"} {
+		result, err := tools[0].(tool.InvokableTool).InvokableRun(ctx, args)
+		require.NoError(t, err, "args=%q", args)
+		assert.Equal(t, `{"content":[{"type":"text","text":"pong"}]}`, result)
+	}
+}
