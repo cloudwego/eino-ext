@@ -19,6 +19,7 @@ package claude
 import (
 	"testing"
 
+	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/stretchr/testify/assert"
 
 	"github.com/cloudwego/eino/schema"
@@ -52,6 +53,102 @@ func TestConcatMessages(t *testing.T) {
 	assert.Equal(t, "how are you", reasoningContent)
 }
 
+func TestCacheCreationInputTokens(t *testing.T) {
+	t.Run("set and get", func(t *testing.T) {
+		msg := &schema.Message{Role: schema.Assistant}
+		setCacheCreationInputTokens(msg, 2048)
+
+		tokens, ok := GetCacheCreationInputTokens(msg)
+		assert.True(t, ok)
+		assert.Equal(t, 2048, tokens)
+	})
+
+	t.Run("zero value is not set", func(t *testing.T) {
+		msg := &schema.Message{Role: schema.Assistant}
+		setCacheCreationInputTokens(msg, 0)
+
+		_, ok := GetCacheCreationInputTokens(msg)
+		assert.False(t, ok)
+		assert.Nil(t, msg.Extra)
+	})
+
+	t.Run("nil message returns false", func(t *testing.T) {
+		_, ok := GetCacheCreationInputTokens(nil)
+		assert.False(t, ok)
+	})
+
+	t.Run("concat uses last value (streaming)", func(t *testing.T) {
+		chunks := []*schema.Message{
+			{Extra: map[string]any{keyOfCacheCreationInputTokens: 2048}},
+			{Content: "hello"},
+			{Content: " world"},
+		}
+		msg, err := schema.ConcatMessages(chunks)
+		assert.NoError(t, err)
+
+		tokens, ok := GetCacheCreationInputTokens(msg)
+		assert.True(t, ok)
+		assert.Equal(t, 2048, tokens)
+	})
+}
+
+func TestConvOutputMessageCacheCreation(t *testing.T) {
+	t.Run("sets cache_creation when present", func(t *testing.T) {
+		msg, err := convOutputMessage(&anthropic.Message{
+			StopReason: anthropic.StopReasonEndTurn,
+			Usage: anthropic.Usage{
+				InputTokens:              100,
+				CacheReadInputTokens:     1024,
+				CacheCreationInputTokens: 2048,
+				OutputTokens:             50,
+			},
+		})
+		assert.NoError(t, err)
+
+		tokens, ok := GetCacheCreationInputTokens(msg)
+		assert.True(t, ok)
+		assert.Equal(t, 2048, tokens)
+
+		assert.Equal(t, 1024, msg.ResponseMeta.Usage.PromptTokenDetails.CachedTokens)
+	})
+
+	t.Run("no Extra when no cache activity", func(t *testing.T) {
+		msg, err := convOutputMessage(&anthropic.Message{
+			StopReason: anthropic.StopReasonEndTurn,
+			Usage: anthropic.Usage{
+				InputTokens:  100,
+				OutputTokens: 50,
+			},
+		})
+		assert.NoError(t, err)
+
+		_, ok := GetCacheCreationInputTokens(msg)
+		assert.False(t, ok)
+	})
+}
+
+func TestGetCallbackOutputNoExtra(t *testing.T) {
+	cm := &ChatModel{model: "test"}
+	msg := &schema.Message{
+		Role:    schema.Assistant,
+		Content: "hello",
+		ResponseMeta: &schema.ResponseMeta{
+			Usage: &schema.TokenUsage{
+				PromptTokens:     100,
+				CompletionTokens: 50,
+			},
+		},
+	}
+	setCacheCreationInputTokens(msg, 2048)
+
+	out := cm.getCallbackOutput(msg)
+	assert.Nil(t, out.Extra)
+
+	tokens, ok := GetCacheCreationInputTokens(out.Message)
+	assert.True(t, ok)
+	assert.Equal(t, 2048, tokens)
+}
+
 func TestSetMessageBreakpointOfClaude(t *testing.T) {
 	msg := &schema.Message{
 		Role:    schema.System,
@@ -78,4 +175,68 @@ func TestSetToolInfoBreakpointOfClaude(t *testing.T) {
 	toolInfo_ := SetToolInfoBreakpoint(toolInfo)
 	assert.Len(t, toolInfo.Extra, 1)
 	assert.Len(t, toolInfo_.Extra, 2)
+}
+
+func TestSetMessageCacheControl(t *testing.T) {
+	msg := &schema.Message{
+		Role:    schema.System,
+		Content: "test",
+		Extra: map[string]any{
+			"test": "test",
+		},
+	}
+
+	t.Run("with TTL", func(t *testing.T) {
+		msg_ := SetMessageCacheControl(msg, &CacheControl{TTL: CacheTTL1h})
+		assert.Len(t, msg.Extra, 1)
+		assert.Len(t, msg_.Extra, 3) // test + breakpoint + ttl
+		assert.True(t, isBreakpointMessage(msg_))
+		assert.Equal(t, CacheTTL1h, getMessageBreakpointCacheControl(msg_).TTL)
+	})
+
+	t.Run("with nil ctrl", func(t *testing.T) {
+		msg_ := SetMessageCacheControl(msg, nil)
+		assert.Len(t, msg_.Extra, 2) // test + breakpoint
+		assert.True(t, isBreakpointMessage(msg_))
+		assert.Nil(t, getMessageBreakpointCacheControl(msg_))
+	})
+
+	t.Run("with zero-value ctrl", func(t *testing.T) {
+		msg_ := SetMessageCacheControl(msg, &CacheControl{})
+		assert.Len(t, msg_.Extra, 2) // test + breakpoint
+		assert.True(t, isBreakpointMessage(msg_))
+		assert.Nil(t, getMessageBreakpointCacheControl(msg_))
+	})
+}
+
+func TestSetToolInfoCacheControl(t *testing.T) {
+	toolInfo := &schema.ToolInfo{
+		Name: "test",
+		Desc: "test",
+		Extra: map[string]any{
+			"test": "test",
+		},
+	}
+
+	t.Run("with TTL", func(t *testing.T) {
+		toolInfo_ := SetToolInfoCacheControl(toolInfo, &CacheControl{TTL: CacheTTL5m})
+		assert.Len(t, toolInfo.Extra, 1)
+		assert.Len(t, toolInfo_.Extra, 3)
+		assert.True(t, isBreakpointTool(toolInfo_))
+		assert.Equal(t, CacheTTL5m, getToolBreakpointCacheControl(toolInfo_).TTL)
+	})
+
+	t.Run("with nil ctrl", func(t *testing.T) {
+		toolInfo_ := SetToolInfoCacheControl(toolInfo, nil)
+		assert.Len(t, toolInfo_.Extra, 2)
+		assert.True(t, isBreakpointTool(toolInfo_))
+		assert.Nil(t, getToolBreakpointCacheControl(toolInfo_))
+	})
+
+	t.Run("with zero-value ctrl", func(t *testing.T) {
+		toolInfo_ := SetToolInfoCacheControl(toolInfo, &CacheControl{})
+		assert.Len(t, toolInfo_.Extra, 2)
+		assert.True(t, isBreakpointTool(toolInfo_))
+		assert.Nil(t, getToolBreakpointCacheControl(toolInfo_))
+	})
 }

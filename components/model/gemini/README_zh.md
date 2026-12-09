@@ -205,6 +205,13 @@ type Config struct {
 	// Cache controls prefix cache settings for the model.
 	// Optional. used to CreatePrefixCache for reused inputs.
 	Cache *CacheConfig
+
+	// 是否返回每一步生成 token 的 log probabilities。开启后结果填充到
+	// Message.ResponseMeta.LogProbs。可选，默认 false。
+	ResponseLogprobs bool
+
+	// 每一步返回 top-K 候选 token 的数量。仅在 ResponseLogprobs=true 时生效。
+	Logprobs *int32
 }
 
 // CacheConfig controls prefix cache settings for the model.
@@ -252,6 +259,92 @@ msg, err := cm.Generate(ctx, []*schema.Message{
 	}, gemini.WithCachedContentName(cacheInfo.Name))
 ```
 
+## Logprobs（token 概率）
+
+Gemini 可返回每一步生成 token 的对数概率，以及该步骤的 top-K 候选 token。
+
+- 通过 `Config.ResponseLogprobs = true`（或单次调用 `gemini.WithResponseLogprobs(true)`）开启。
+- 通过 `Config.Logprobs`（或单次调用 `gemini.WithLogprobs(k)`）配置 top-K 候选数量。
+- 结果在 `message.ResponseMeta.LogProbs`：
+  - `LogProbs.Content[i].Token` / `LogProb` —— 第 `i` 步选中的 token 与其对数概率
+  - `LogProbs.Content[i].TopLogProbs` —— 第 `i` 步的 top-K 候选 token
+
+```go
+topK := int32(5)
+cm, _ := gemini.NewChatModel(ctx, &gemini.Config{
+    Client:           client,
+    Model:            "gemini-2.0-flash",
+    ResponseLogprobs: true,
+    Logprobs:         &topK,
+})
+
+// 也可在单次调用时覆盖：
+msg, _ := cm.Generate(ctx, input,
+    gemini.WithResponseLogprobs(true),
+    gemini.WithLogprobs(3),
+)
+
+if lp := msg.ResponseMeta.LogProbs; lp != nil {
+    for _, item := range lp.Content {
+        fmt.Printf("token=%s logprob=%f\n", item.Token, item.LogProb)
+    }
+}
+```
+
+> 注意：`Logprobs` 仅在 `ResponseLogprobs=true` 时生效。若想在单次调用中关闭 logprobs，请使用 `gemini.WithResponseLogprobs(false)`。
+
+## 标签（Labels）
+
+通过 `gemini.WithLabels(...)` 为请求附加用户自定义的元数据标签。标签是键值对，可用于计费归因、请求追踪以及在 Cloud Logging 和 Monitoring 中进行过滤。
+
+```go
+msg, _ := cm.Generate(ctx, input,
+    gemini.WithLabels(map[string]string{
+        "team":        "search",
+        "environment": "production",
+    }),
+)
+```
+
+> 注意：标签仅在 **Vertex AI** 后端受支持。Gemini API 后端会拒绝设置了标签的请求（`labels parameter is not supported in Gemini API`），因此该选项只能与 Vertex AI 客户端一起使用。
+
+
+## 自定义请求体字段
+
+使用 `gemini.WithExtraFields(...)` 向兼容的服务端传递自定义 JSON 字段：
+
+```go
+response, err := chatModel.Generate(ctx, messages,
+    gemini.WithExtraFields(map[string]any{
+        "custom_request_id": "request-123",
+    }),
+)
+```
+
+此选项同样适用于 `Stream`，通过 Google SDK 的请求级
+`HTTPOptions.ExtraBody` 在协议转换后合并请求体，允许覆盖原生字段。
+请仅传递目标服务端支持的扩展字段；此选项不意味着 Google API 会接受任意字段。
+使用选项期间，不要修改传入的 map 及其嵌套值。
+共享客户端配置和 `WithLabels` 的行为保持不变。
+
+## 请求级 HTTP Header
+
+使用 `gemini.WithCustomHeaders(...)` 传入 `http.Header`，可通过请求头传递元数据，
+无需向 JSON 请求体添加字段：
+
+```go
+response, err := chatModel.Generate(ctx, messages,
+    gemini.WithCustomHeaders(http.Header{
+        "X-Request-Id": {"request-123"},
+    }),
+)
+```
+
+此选项同样支持 `Stream`，可与 `WithExtraFields` 同时使用。
+创建选项时会复制 Header。Google SDK 将其与客户端级 Header 合并；
+同名字段不区分大小写，以本次请求的值为准。
+SDK 管理的 `Content-Type` 和 API Key 认证等 Header 可能优先于自定义值。
+自定义 Header 是否生效取决于接收端是否支持和处理它。
 
 ## 示例
 

@@ -205,6 +205,17 @@ type Config struct {
 	// Cache controls prefix cache settings for the model.
 	// Optional. used to CreatePrefixCache for reused inputs.
 	Cache *CacheConfig
+
+	// ResponseLogprobs controls whether to return the log probabilities of the
+	// tokens chosen by the model at each step. When enabled, logprobs are
+	// populated in Message.ResponseMeta.LogProbs.
+	// Optional. Default: false.
+	ResponseLogprobs bool
+
+	// Logprobs specifies the number of top candidate tokens whose log
+	// probabilities are returned at each generation step.
+	// Optional. Only takes effect when ResponseLogprobs is true.
+	Logprobs *int32
 }
 
 // CacheConfig controls prefix cache settings for the model.
@@ -252,6 +263,94 @@ msg, err := cm.Generate(ctx, []*schema.Message{
 ```
 
 The example above shows how to create a prefix cache and reuse it in a follow-up call.
+
+## Logprobs
+
+Gemini can return the log probabilities of the tokens chosen at each generation step, plus the top-K candidate tokens at each step.
+
+- Enable via `Config.ResponseLogprobs = true` (or per-call `gemini.WithResponseLogprobs(true)`).
+- Configure the number of top candidates via `Config.Logprobs` (or per-call `gemini.WithLogprobs(k)`).
+- Results are populated in `message.ResponseMeta.LogProbs`:
+  - `LogProbs.Content[i].Token` / `LogProb` — chosen token at step `i`
+  - `LogProbs.Content[i].TopLogProbs` — top-K candidate tokens at step `i`
+
+```go
+topK := int32(5)
+cm, _ := gemini.NewChatModel(ctx, &gemini.Config{
+    Client:           client,
+    Model:            "gemini-2.0-flash",
+    ResponseLogprobs: true,
+    Logprobs:         &topK,
+})
+
+// Per-call override is also supported:
+msg, _ := cm.Generate(ctx, input,
+    gemini.WithResponseLogprobs(true),
+    gemini.WithLogprobs(3),
+)
+
+if lp := msg.ResponseMeta.LogProbs; lp != nil {
+    for _, item := range lp.Content {
+        fmt.Printf("token=%s logprob=%f\n", item.Token, item.LogProb)
+    }
+}
+```
+
+> Note: `Logprobs` only takes effect when `ResponseLogprobs` is true. To disable logprobs at call time, use `gemini.WithResponseLogprobs(false)`.
+
+## Labels
+
+Attach user-defined metadata labels to a request via `gemini.WithLabels(...)`. Labels are key-value pairs used for billing attribution, request tracking, and filtering in Cloud Logging and Monitoring.
+
+```go
+msg, _ := cm.Generate(ctx, input,
+    gemini.WithLabels(map[string]string{
+        "team":        "search",
+        "environment": "production",
+    }),
+)
+```
+
+> Note: Labels are only supported on the **Vertex AI** backend. The Gemini API backend rejects requests that set labels (`labels parameter is not supported in Gemini API`), so only use this option with a Vertex AI client.
+
+## Additional request body fields
+
+Use `gemini.WithExtraFields(...)` to pass custom JSON fields to a compatible endpoint:
+
+```go
+response, err := chatModel.Generate(ctx, messages,
+    gemini.WithExtraFields(map[string]any{
+        "custom_request_id": "request-123",
+    }),
+)
+```
+
+This option also works with `Stream`. It forwards fields through the Google SDK's
+per-request `HTTPOptions.ExtraBody`, which merges them into the request body after
+protocol conversion. Fields can override native fields. Only send extensions
+supported by your endpoint; this option does not make arbitrary fields valid on
+Google's APIs. Keep the map and its nested values immutable while using the option.
+Shared client configuration and the behavior of `WithLabels` remain unchanged.
+
+## Per-request HTTP headers
+
+Use `gemini.WithCustomHeaders(...)` with an `http.Header` to send request-specific
+metadata without adding fields to the JSON payload:
+
+```go
+response, err := chatModel.Generate(ctx, messages,
+    gemini.WithCustomHeaders(http.Header{
+        "X-Request-Id": {"request-123"},
+    }),
+)
+```
+
+The option also works with `Stream` and can be combined with `WithExtraFields`.
+Headers are copied when the option is created. The Google SDK merges them with
+client-level headers, with request values overriding matching names regardless
+of case. SDK-managed headers such as `Content-Type` and API-key authentication
+may take precedence. Custom headers require support from the receiving endpoint
+to have an effect.
 
 ## Examples
 

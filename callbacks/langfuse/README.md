@@ -89,6 +89,10 @@ type Config struct {
     // MaxTaskQueueSize is the max number of events to buffer (Optional)
     // Default: 100
     MaxTaskQueueSize int
+
+    // MaxEventSizeBytes is the maximum size of an event before large fields are truncated (Optional)
+    // Default: 1_000_000
+    MaxEventSizeBytes int
     
     // FlushAt is the number of events to batch before sending (Optional)
     // Default: 15
@@ -144,6 +148,7 @@ ctx = langfuse.SetTrace(ctx,
     langfuse.WithSessionID("session-456"),
     langfuse.WithTags("production", "feature-x"),
     langfuse.WithMetadata(map[string]string{"key": "value"}),
+    langfuse.WithInput("user query text"),
     langfuse.WithEnvironment("production"),
     langfuse.WithVersion("v1.0.0"),
     langfuse.WithPublic(true),

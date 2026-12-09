@@ -78,6 +78,8 @@ func NewChatModel(_ context.Context, cfg *Config) (*ChatModel, error) {
 		responseModalities:          cfg.ResponseModalities,
 		mediaResolution:             cfg.MediaResolution,
 		cache:                       cfg.Cache,
+		responseLogprobs:            cfg.ResponseLogprobs,
+		logprobs:                    cfg.Logprobs,
 	}, nil
 }
 
@@ -146,6 +148,17 @@ type Config struct {
 	// Cache controls prefix cache settings for the model.
 	// Optional. used to CreatePrefixCache for reused inputs.
 	Cache *CacheConfig
+
+	// ResponseLogprobs controls whether to return the log probabilities of the
+	// tokens that were chosen by the model at each step.
+	// When enabled, response logprobs are populated in Message.ResponseMeta.LogProbs.
+	// Optional. Default: false. Configure top-K candidates via Logprobs.
+	ResponseLogprobs bool
+
+	// Logprobs specifies the number of top candidate tokens to return the
+	// log probabilities for at each generation step.
+	// Optional. Only takes effect when ResponseLogprobs is true.
+	Logprobs *int32
 }
 
 // CacheConfig controls prefix cache settings for the model.
@@ -181,6 +194,8 @@ type ChatModel struct {
 	responseModalities          []GeminiResponseModality
 	mediaResolution             genai.MediaResolution
 	cache                       *CacheConfig
+	responseLogprobs            bool
+	logprobs                    *int32
 }
 
 func (cm *ChatModel) Generate(ctx context.Context, input []*schema.Message, opts ...model.Option) (message *schema.Message, err error) {
@@ -279,6 +294,12 @@ func (cm *ChatModel) Stream(ctx context.Context, input []*schema.Message, opts .
 		}()
 		for resp, err_ := range resultIter {
 			if err_ != nil {
+				// The SDK can report a JSON error when cancellation interrupts an
+				// SSE event. Preserve the request's context error for both callbacks
+				// and stream consumers instead of reporting the partial event.
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					err_ = ctxErr
+				}
 				sw.Send(nil, err_)
 				return
 			}
@@ -466,6 +487,7 @@ func (cm *ChatModel) genInputAndConf(input []*schema.Message, opts ...model.Opti
 		ResponseJSONSchema: cm.responseJSONSchema,
 		ResponseModalities: cm.responseModalities,
 		ImageConfig:        cm.imageConfig,
+		Logprobs:           cm.logprobs,
 	}, opts...)
 	conf := &model.Config{}
 
@@ -585,12 +607,34 @@ func (cm *ChatModel) genInputAndConf(input []*schema.Message, opts ...model.Opti
 		m.ImageConfig = geminiOptions.ImageConfig
 	}
 
+	if geminiOptions.ExtraFields != nil || geminiOptions.CustomHeaders != nil {
+		m.HTTPOptions = &genai.HTTPOptions{
+			ExtraBody: geminiOptions.ExtraFields,
+			Headers:   geminiOptions.CustomHeaders,
+		}
+	}
+
+	if len(geminiOptions.Labels) > 0 {
+		if cm.cli.ClientConfig().Backend != genai.BackendVertexAI {
+			return "", nil, nil, nil, fmt.Errorf("labels are only supported on the Vertex AI backend")
+		}
+		m.Labels = geminiOptions.Labels
+	}
+
 	if len(geminiOptions.CachedContentName) > 0 {
 		m.CachedContent = geminiOptions.CachedContentName
 		// remove system instruction and tools when using cached content
 		m.SystemInstruction = nil
 		m.Tools = nil
 		m.ToolConfig = nil
+	}
+
+	m.ResponseLogprobs = cm.responseLogprobs
+	if geminiOptions.ResponseLogprobs != nil {
+		m.ResponseLogprobs = *geminiOptions.ResponseLogprobs
+	}
+	if geminiOptions.Logprobs != nil {
+		m.Logprobs = geminiOptions.Logprobs
 	}
 
 	return conf.Model, nInput, m, conf, nil
@@ -638,15 +682,20 @@ func convMultiModalToolMessageToPart(toolName string, inputs []schema.MessageInp
 		switch input.Type {
 		case schema.ChatMessagePartTypeText:
 			if text != nil {
-				return nil, fmt.Errorf("multi-modal tool result only allows one text part, parts: %+v", inputs)
+				tmp := *text + input.Text
+				text = &tmp
+			} else {
+				text = &input.Text
 			}
-			text = &input.Text
 
 		case schema.ChatMessagePartTypeImageURL:
 			if input.Image == nil {
 				return nil, fmt.Errorf("image field must not be nil when Type is ChatMessagePartTypeImageURL in tool message")
 			}
-			part, err := toFunctionResponsePart(input.Image.Base64Data, input.Image.URL, input.Image.MIMEType, input.Type, displayName)
+			if err := validateMediaFileID(input.Image.MessagePartCommon); err != nil {
+				return nil, err
+			}
+			part, err := toFunctionResponsePart(input.Image.Base64Data, mediaFileURI(input.Image.URL, input.Image.FileID), input.Image.MIMEType, input.Type, displayName)
 			if err != nil {
 				return nil, err
 			}
@@ -656,7 +705,10 @@ func convMultiModalToolMessageToPart(toolName string, inputs []schema.MessageInp
 			if input.Video == nil {
 				return nil, fmt.Errorf("video field must not be nil when Type is ChatMessagePartTypeVideoURL in tool message")
 			}
-			part, err := toFunctionResponsePart(input.Video.Base64Data, input.Video.URL, input.Video.MIMEType, input.Type, displayName)
+			if err := validateMediaFileID(input.Video.MessagePartCommon); err != nil {
+				return nil, err
+			}
+			part, err := toFunctionResponsePart(input.Video.Base64Data, mediaFileURI(input.Video.URL, input.Video.FileID), input.Video.MIMEType, input.Type, displayName)
 			if err != nil {
 				return nil, err
 			}
@@ -666,7 +718,10 @@ func convMultiModalToolMessageToPart(toolName string, inputs []schema.MessageInp
 			if input.Audio == nil {
 				return nil, fmt.Errorf("audio field must not be nil when Type is ChatMessagePartTypeAudioURL in tool message")
 			}
-			part, err := toFunctionResponsePart(input.Audio.Base64Data, input.Audio.URL, input.Audio.MIMEType, input.Type, displayName)
+			if err := validateMediaFileID(input.Audio.MessagePartCommon); err != nil {
+				return nil, err
+			}
+			part, err := toFunctionResponsePart(input.Audio.Base64Data, mediaFileURI(input.Audio.URL, input.Audio.FileID), input.Audio.MIMEType, input.Type, displayName)
 			if err != nil {
 				return nil, err
 			}
@@ -676,7 +731,10 @@ func convMultiModalToolMessageToPart(toolName string, inputs []schema.MessageInp
 			if input.File == nil {
 				return nil, fmt.Errorf("file field must not be nil when Type is ChatMessagePartTypeFileURL in tool message")
 			}
-			part, err := toFunctionResponsePart(input.File.Base64Data, input.File.URL, input.File.MIMEType, input.Type, displayName)
+			if err := validateMediaFileID(input.File.MessagePartCommon); err != nil {
+				return nil, err
+			}
+			part, err := toFunctionResponsePart(input.File.Base64Data, mediaFileURI(input.File.URL, input.File.FileID), input.File.MIMEType, input.Type, displayName)
 			if err != nil {
 				return nil, err
 			}
@@ -745,8 +803,12 @@ func isToolResponseContent(content *genai.Content) bool {
 	if content == nil || len(content.Parts) == 0 {
 		return false
 	}
-	// Check if the first part is a FunctionResponse
-	return content.Parts[0].FunctionResponse != nil
+	for _, part := range content.Parts {
+		if part.FunctionResponse == nil {
+			return false
+		}
+	}
+	return true
 }
 
 func convSchemaMessage(message *schema.Message) (*genai.Content, error) {
@@ -771,8 +833,13 @@ func convSchemaMessage(message *schema.Message) (*genai.Content, error) {
 		}, nil
 	}
 
+	role, err := toGeminiRole(message.Role)
+	if err != nil {
+		return nil, err
+	}
+
 	content := &genai.Content{
-		Role: toGeminiRole(message.Role),
+		Role: role,
 	}
 
 	// Restore reasoning content as a thought part (required for gemini-3-pro-preview and later)
@@ -872,7 +939,10 @@ func convInputMedia(contents []schema.MessageInputPart) ([]*genai.Part, error) {
 			if content.Image == nil {
 				return nil, fmt.Errorf("image field must not be nil when Type is ChatMessagePartTypeImageURL in user message")
 			}
-			p, err := toGenAIDataPart(content.Image.Base64Data, content.Image.URL, content.Image.MIMEType, schema.ChatMessagePartTypeImageURL)
+			if err := validateMediaFileID(content.Image.MessagePartCommon); err != nil {
+				return nil, err
+			}
+			p, err := toGenAIDataPart(content.Image.Base64Data, mediaFileURI(content.Image.URL, content.Image.FileID), content.Image.MIMEType, schema.ChatMessagePartTypeImageURL)
 			if err != nil {
 				return nil, err
 			}
@@ -882,7 +952,10 @@ func convInputMedia(contents []schema.MessageInputPart) ([]*genai.Part, error) {
 			if content.Audio == nil {
 				return nil, fmt.Errorf("audio field must not be nil when Type is ChatMessagePartTypeAudioURL in user message")
 			}
-			p, err := toGenAIDataPart(content.Audio.Base64Data, content.Audio.URL, content.Audio.MIMEType, schema.ChatMessagePartTypeAudioURL)
+			if err := validateMediaFileID(content.Audio.MessagePartCommon); err != nil {
+				return nil, err
+			}
+			p, err := toGenAIDataPart(content.Audio.Base64Data, mediaFileURI(content.Audio.URL, content.Audio.FileID), content.Audio.MIMEType, schema.ChatMessagePartTypeAudioURL)
 			if err != nil {
 				return nil, err
 			}
@@ -893,7 +966,10 @@ func convInputMedia(contents []schema.MessageInputPart) ([]*genai.Part, error) {
 				return nil, fmt.Errorf("video field must not be nil when Type is ChatMessagePartTypeVideoURL in user message")
 			}
 
-			p, err := toGenAIDataPart(content.Video.Base64Data, content.Video.URL, content.Video.MIMEType, schema.ChatMessagePartTypeVideoURL)
+			if err := validateMediaFileID(content.Video.MessagePartCommon); err != nil {
+				return nil, err
+			}
+			p, err := toGenAIDataPart(content.Video.Base64Data, mediaFileURI(content.Video.URL, content.Video.FileID), content.Video.MIMEType, schema.ChatMessagePartTypeVideoURL)
 			if err != nil {
 				return nil, err
 			}
@@ -910,7 +986,10 @@ func convInputMedia(contents []schema.MessageInputPart) ([]*genai.Part, error) {
 			if content.File == nil {
 				return nil, fmt.Errorf("file field must not be nil when Type is ChatMessagePartTypeFileURL in user message")
 			}
-			p, err := toGenAIDataPart(content.File.Base64Data, content.File.URL, content.File.MIMEType, schema.ChatMessagePartTypeFileURL)
+			if err := validateMediaFileID(content.File.MessagePartCommon); err != nil {
+				return nil, err
+			}
+			p, err := toGenAIDataPart(content.File.Base64Data, mediaFileURI(content.File.URL, content.File.FileID), content.File.MIMEType, schema.ChatMessagePartTypeFileURL)
 			if err != nil {
 				return nil, err
 			}
@@ -1146,7 +1225,7 @@ func convResponse(resp *genai.GenerateContentResponse) (*schema.Message, error) 
 			PromptTokenDetails: schema.PromptTokenDetails{
 				CachedTokens: int(resp.UsageMetadata.CachedContentTokenCount),
 			},
-			CompletionTokens: int(resp.UsageMetadata.CandidatesTokenCount),
+			CompletionTokens: int(resp.UsageMetadata.CandidatesTokenCount) + int(resp.UsageMetadata.ThoughtsTokenCount),
 			TotalTokens:      int(resp.UsageMetadata.TotalTokenCount),
 			CompletionTokensDetails: schema.CompletionTokensDetails{
 				ReasoningTokens: int(resp.UsageMetadata.ThoughtsTokenCount),
@@ -1161,6 +1240,12 @@ func convCandidate(candidate *genai.Candidate) (*schema.Message, error) {
 		ResponseMeta: &schema.ResponseMeta{
 			FinishReason: string(candidate.FinishReason),
 		},
+	}
+
+	if candidate.LogprobsResult != nil {
+		if lp := convLogprobs(candidate.LogprobsResult); lp != nil {
+			result.ResponseMeta.LogProbs = lp
+		}
 	}
 
 	if candidate.GroundingMetadata != nil {
@@ -1358,14 +1443,56 @@ const (
 	roleUser  = "user"
 )
 
-func toGeminiRole(role schema.RoleType) string {
-	if role == schema.Assistant {
-		return roleModel
+func toGeminiRole(role schema.RoleType) (string, error) {
+	switch role {
+	case schema.Assistant:
+		return roleModel, nil
+	case schema.System:
+		// not documented but works in practice with correct priority
+		return "system", nil
+	case schema.User, schema.Tool:
+		return roleUser, nil
+	default:
+		return "", fmt.Errorf("unsupported role: %s", role)
 	}
-	return roleUser
 }
 
 const typ = "Gemini"
+
+func convLogprobs(lp *genai.LogprobsResult) *schema.LogProbs {
+	if lp == nil || len(lp.ChosenCandidates) == 0 {
+		return nil
+	}
+	out := &schema.LogProbs{
+		Content: make([]schema.LogProb, 0, len(lp.ChosenCandidates)),
+	}
+	for i, chosen := range lp.ChosenCandidates {
+		if chosen == nil {
+			continue
+		}
+		item := schema.LogProb{
+			Token:   chosen.Token,
+			LogProb: float64(chosen.LogProbability),
+		}
+		if i < len(lp.TopCandidates) && lp.TopCandidates[i] != nil {
+			item.TopLogProbs = make([]schema.TopLogProb, 0, len(lp.TopCandidates[i].Candidates))
+			for _, c := range lp.TopCandidates[i].Candidates {
+				if c == nil {
+					continue
+				}
+				item.TopLogProbs = append(item.TopLogProbs, schema.TopLogProb{
+					Token:   c.Token,
+					LogProb: float64(c.LogProbability),
+				})
+			}
+		}
+		out.Content = append(out.Content, item)
+	}
+	if len(out.Content) == 0 {
+		return nil
+	}
+	return out
+}
 
 func (cm *ChatModel) GetType() string {
 	return typ
@@ -1385,4 +1512,21 @@ func newPanicErr(info any, stack []byte) error {
 		info:  info,
 		stack: stack,
 	}
+}
+
+func validateMediaFileID(common schema.MessagePartCommon) error {
+	if common.Base64Data != nil || common.URL != nil || common.FileID == nil {
+		return nil
+	}
+	if *common.FileID == "" {
+		return fmt.Errorf("FileID must not be empty")
+	}
+	return nil
+}
+
+func mediaFileURI(url, fileID *string) *string {
+	if url != nil {
+		return url
+	}
+	return fileID
 }

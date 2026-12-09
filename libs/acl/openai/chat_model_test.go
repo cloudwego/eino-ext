@@ -586,6 +586,40 @@ func TestBuildMessageFromUserInputMultiContent(t *testing.T) {
 				},
 			},
 			{
+				name: "tool role success",
+				inMsg: &schema.Message{
+					Role: schema.Tool,
+					UserInputMultiContent: []schema.MessageInputPart{
+						{
+							Type: schema.ChatMessagePartTypeText,
+							Text: text,
+						},
+					},
+				},
+				want: openai.ChatCompletionMessage{
+					Role: openai.ChatMessageRoleTool,
+					MultiContent: []openai.ChatMessagePart{
+						{
+							Type: openai.ChatMessagePartTypeText,
+							Text: text,
+						},
+					},
+				},
+			},
+			{
+				name: "unsupported role",
+				inMsg: &schema.Message{
+					Role: schema.System,
+					UserInputMultiContent: []schema.MessageInputPart{
+						{
+							Type: schema.ChatMessagePartTypeText,
+							Text: text,
+						},
+					},
+				},
+				wantErr: true,
+			},
+			{
 				name: "unsupported type",
 				inMsg: &schema.Message{
 					Role: schema.User,
@@ -714,6 +748,46 @@ func Test_genRequest(t *testing.T) {
 		_, _, reqOpts, _, err := c.genRequest(t.Context(), in, opts...)
 		assert.NoError(t, err)
 		assert.Len(t, reqOpts, 2)
+	})
+
+	t.Run("config custom headers", func(t *testing.T) {
+		c := &Client{config: &Config{
+			Model:         "test-model",
+			CustomHeaders: map[string]string{"x-test": "y"},
+		}}
+		in := []*schema.Message{{Role: schema.User, Content: "hello"}}
+
+		_, _, reqOpts, _, err := c.genRequest(t.Context(), in)
+		assert.NoError(t, err)
+		assert.Len(t, reqOpts, 1)
+	})
+
+	t.Run("request extra fields replace defaults without mutating inputs", func(t *testing.T) {
+		defaultExtraFields := map[string]any{"default": "value"}
+		requestExtraFields := map[string]any{"request": "value"}
+		c := &Client{config: &Config{
+			Model:       "test-model",
+			ExtraFields: defaultExtraFields,
+			Modalities:  []Modality{TextModality},
+		}}
+		in := []*schema.Message{{Role: schema.User, Content: "hello"}}
+
+		_, _, _, firstSpec, err := c.genRequest(t.Context(), in, WithExtraFields(requestExtraFields))
+		assert.NoError(t, err)
+		assert.Equal(t, map[string]any{
+			"request":    "value",
+			"modalities": []Modality{TextModality},
+		}, firstSpec.ExtraFields)
+		assert.Equal(t, map[string]any{"default": "value"}, defaultExtraFields)
+		assert.Equal(t, map[string]any{"request": "value"}, requestExtraFields)
+
+		_, _, _, secondSpec, err := c.genRequest(t.Context(), in)
+		assert.NoError(t, err)
+		assert.Equal(t, map[string]any{
+			"default":    "value",
+			"modalities": []Modality{TextModality},
+		}, secondSpec.ExtraFields)
+		assert.Equal(t, map[string]any{"default": "value"}, defaultExtraFields)
 	})
 
 	t.Run("forced tool choice without tools returns error", func(t *testing.T) {
