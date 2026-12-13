@@ -72,9 +72,11 @@ func (pp *PDFParser) Parse(ctx context.Context, reader io.Reader, opts ...parser
 		buf     bytes.Buffer
 		toPages = specificOpts.toPages != nil && *specificOpts.toPages
 	)
-	fonts := make(map[string]*pdf.Font)
 	for i := 1; i <= pages; i++ {
 		p := f.Page(i)
+		// Font resource names (e.g. /F0, /F1) are scoped to each page, so build
+		// the cache per page rather than reusing fonts across pages.
+		fonts := make(map[string]*pdf.Font)
 		for _, name := range p.Fonts() { // cache fonts so we don't continually parse charmap
 			if _, ok := fonts[name]; !ok {
 				font := p.Font(name)
