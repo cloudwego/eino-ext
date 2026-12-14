@@ -139,8 +139,11 @@ type ResponsesAPIConfig struct {
 
 	// EnableReasoningContentPassback controls whether reasoning content
 	// from assistant messages is passed back to the model in multi-turn conversations.
-	// When enabled, reasoning content is included as reasoning summary items in the input,
-	// allowing the model to be aware of its prior chain-of-thought.
+	// When enabled, reasoning summaries and raw CoT are passed back.
+	// Message.ReasoningContent and reasoning part Text contain summaries only.
+	// Use GetRawReasoningContent on a reasoning part to read reasoning.content (raw CoT).
+	// Encrypted content is passed back even when no reasoning text is available.
+	// Returned reasoning metadata is preserved even when this option is false.
 	// However, if a valid previous_response_id is set (via session cache), the passback is
 	// automatically skipped because previous_response_id already preserves the full conversation
 	// context including the chain-of-thought on the server side.
@@ -374,26 +377,18 @@ func (cm *ResponsesAPIChatModel) Stream(ctx context.Context, input []*schema.Mes
 			cacheCfg.ExpireAt = responseReq.ExpireAt
 		}
 
-		cm.receivedStreamResponse(responseStreamReader, config, cacheCfg, sw)
+		cm.receivedStreamResponse(responseStreamReader, config, cacheCfg, sw, specOptions.thinking)
 
 	}()
 
-	ctx, nsr := callbacks.OnEndWithStreamOutput(ctx, schema.StreamReaderWithConvert(sr,
-		func(src *model.CallbackOutput) (callbacks.CallbackOutput, error) {
-			if src.Extra == nil {
-				src.Extra = make(map[string]any)
-			}
-			src.Extra[callbackExtraKeyThinking] = specOptions.thinking
-			return src, nil
-		}))
+	ctx, nsr := callbacks.OnEndWithStreamOutput(ctx, sr)
 
 	outStream = schema.StreamReaderWithConvert(nsr,
-		func(src callbacks.CallbackOutput) (*schema.Message, error) {
-			s := src.(*model.CallbackOutput)
-			if s.Message == nil {
+		func(src *model.CallbackOutput) (*schema.Message, error) {
+			if src.Message == nil {
 				return nil, schema.ErrNoValue
 			}
-			return s.Message, nil
+			return src.Message, nil
 		},
 	)
 
@@ -633,6 +628,81 @@ func (cm *ResponsesAPIChatModel) populateCache(in []*schema.Message, responseReq
 	return in, nil
 }
 
+func reasoningInputItem(text, signature string, rawReasoning []string) *responses.InputItem {
+	r := &responses.ItemReasoning{Type: responses.ItemType_reasoning}
+	if signature != "" {
+		r.EncryptedContent = &signature
+	}
+	if text != "" {
+		r.Summary = []*responses.ReasoningSummaryPart{{Type: responses.ContentItemType_summary_text, Text: text}}
+	}
+	for _, text := range rawReasoning {
+		r.Content = append(r.Content, &responses.OutputContentItem{Union: &responses.OutputContentItem_Text{Text: &responses.OutputContentItemText{Type: responses.ContentItemType_reasoning_text, Text: text}}})
+	}
+	return &responses.InputItem{Union: &responses.InputItem_Reasoning{Reasoning: r}}
+}
+
+func (cm *ResponsesAPIChatModel) assistantInputItems(msg *schema.Message, passback bool) ([]*responses.InputItem, error) {
+	var items []*responses.InputItem
+	hasText, hasReasoning := false, false
+	for _, p := range msg.AssistantGenMultiContent {
+		hasText = hasText || p.Type == schema.ChatMessagePartTypeText
+		hasReasoning = hasReasoning || p.Type == schema.ChatMessagePartTypeReasoning
+	}
+	if passback && !hasReasoning {
+		rawReasoning := rawReasoningContent(msg.Extra)
+		signature, _ := getMsgExtraValue[string](msg, keyOfReasoningEncryptedContent)
+		if msg.ReasoningContent != "" || signature != "" || len(rawReasoning) > 0 {
+			items = append(items, reasoningInputItem(msg.ReasoningContent, signature, rawReasoning))
+		}
+	}
+	for _, p := range msg.AssistantGenMultiContent {
+		switch p.Type {
+		case schema.ChatMessagePartTypeReasoning:
+			if !passback {
+				continue
+			}
+			rawReasoning := rawReasoningContent(p.Extra)
+			if p.Reasoning.Text != "" || p.Reasoning.Signature != "" || len(rawReasoning) > 0 {
+				items = append(items, reasoningInputItem(p.Reasoning.Text, p.Reasoning.Signature, rawReasoning))
+			}
+		case schema.ChatMessagePartTypeText:
+			single := *msg
+			single.AssistantGenMultiContent = []schema.MessageOutputPart{p}
+			m, err := cm.toArkAssistantRoleItemInputMessage(&single)
+			if err != nil {
+				return nil, err
+			}
+			if len(items) > 0 {
+				prev := items[len(items)-1].GetInputMessage()
+				if prev != nil {
+					prev.Content = append(prev.Content, m.Content...)
+					continue
+				}
+			}
+			items = append(items, &responses.InputItem{Union: &responses.InputItem_InputMessage{InputMessage: m}})
+		default:
+			return nil, fmt.Errorf("unsupported content type in AssistantGenMultiContent: %s", p.Type)
+		}
+	}
+	if !hasText {
+		single := *msg
+		single.AssistantGenMultiContent = nil
+		m, err := cm.toArkAssistantRoleItemInputMessage(&single)
+		if err != nil {
+			return nil, err
+		}
+		if len(m.Content) > 0 {
+			items = append(items, &responses.InputItem{Union: &responses.InputItem_InputMessage{InputMessage: m}})
+		}
+	}
+	for _, call := range msg.ToolCalls {
+		c := &responses.ItemFunctionToolCall{Type: responses.ItemType_function_call, CallId: call.ID, Name: call.Function.Name, Arguments: call.Function.Arguments}
+		items = append(items, &responses.InputItem{Union: &responses.InputItem_FunctionToolCall{FunctionToolCall: c}})
+	}
+	return items, nil
+}
+
 func (cm *ResponsesAPIChatModel) populateInput(in []*schema.Message, responseReq *responses.ResponsesRequest, enableReasoningPassback bool) error {
 	itemList := make([]*responses.InputItem, 0, len(in))
 	if len(in) == 0 {
@@ -647,33 +717,12 @@ func (cm *ResponsesAPIChatModel) populateInput(in []*schema.Message, responseReq
 			}
 			itemList = append(itemList, &responses.InputItem{Union: &responses.InputItem_InputMessage{InputMessage: inputMessage}})
 		case schema.Assistant:
-			if enableReasoningPassback && responseReq.PreviousResponseId == nil && msg.ReasoningContent != "" {
-				itemList = append(itemList, &responses.InputItem{Union: &responses.InputItem_Reasoning{Reasoning: &responses.ItemReasoning{
-					Type: responses.ItemType_reasoning,
-					Summary: []*responses.ReasoningSummaryPart{
-						{Text: msg.ReasoningContent},
-					},
-				}}})
-			}
-
-			inputMessage, err := cm.toArkAssistantRoleItemInputMessage(msg)
+			assistantItems, err := cm.assistantInputItems(msg, enableReasoningPassback && responseReq.PreviousResponseId == nil)
 			if err != nil {
 				return err
 			}
-			if len(inputMessage.GetContent()) > 0 {
-				itemList = append(itemList, &responses.InputItem{Union: &responses.InputItem_InputMessage{InputMessage: inputMessage}})
-			}
+			itemList = append(itemList, assistantItems...)
 
-			for _, toolCall := range msg.ToolCalls {
-				itemList = append(itemList, &responses.InputItem{Union: &responses.InputItem_FunctionToolCall{
-					FunctionToolCall: &responses.ItemFunctionToolCall{
-						Type:      responses.ItemType_function_call,
-						CallId:    toolCall.ID,
-						Arguments: toolCall.Function.Arguments,
-						Name:      toolCall.Function.Name,
-					},
-				}})
-			}
 		case schema.System:
 			inputMessage, err := cm.toArkSystemRoleItemInputMessage(msg)
 			if err != nil {
@@ -682,14 +731,15 @@ func (cm *ResponsesAPIChatModel) populateInput(in []*schema.Message, responseReq
 
 			itemList = append(itemList, &responses.InputItem{Union: &responses.InputItem_InputMessage{InputMessage: inputMessage}})
 		case schema.Tool:
-			if len(msg.UserInputMultiContent) > 0 {
-				return fmt.Errorf("ark response api doesn't support multi modal tool result")
+			output, err := convToolResultToString(msg)
+			if err != nil {
+				return err
 			}
 			itemList = append(itemList, &responses.InputItem{Union: &responses.InputItem_FunctionToolCallOutput{
 				FunctionToolCallOutput: &responses.ItemFunctionToolCallOutput{
 					Type:   responses.ItemType_function_call_output,
 					CallId: msg.ToolCallID,
-					Output: msg.Content,
+					Output: output,
 				},
 			}})
 
@@ -705,6 +755,21 @@ func (cm *ResponsesAPIChatModel) populateInput(in []*schema.Message, responseReq
 		},
 	}
 	return nil
+}
+
+func convToolResultToString(msg *schema.Message) (string, error) {
+	if len(msg.UserInputMultiContent) == 0 {
+		return msg.Content, nil
+	}
+
+	var output strings.Builder
+	for i, part := range msg.UserInputMultiContent {
+		if part.Type != schema.ChatMessagePartTypeText {
+			return "", fmt.Errorf("volcengine go sdk currently only supports text tool result, got type %s at index %d", part.Type, i)
+		}
+		output.WriteString(part.Text)
+	}
+	return output.String(), nil
 }
 
 func (cm *ResponsesAPIChatModel) populateTools(responseReq *responses.ResponsesRequest, options *model.Options, enableToolWebSearch *ToolWebSearch, maxToolCalls *int64) error {
@@ -845,7 +910,7 @@ func (cm *ResponsesAPIChatModel) toArkAssistantRoleItemInputMessage(msg *schema.
 			}
 			inputItemMessage.Content = append(inputItemMessage.Content, &responses.ContentItem{Union: &responses.ContentItem_Text{
 				Text: &responses.ContentItemText{
-					Type: responses.ContentItemType_input_text,
+					Type: responses.ContentItemType_output_text,
 					Text: part.Text,
 				},
 			}})
@@ -856,7 +921,7 @@ func (cm *ResponsesAPIChatModel) toArkAssistantRoleItemInputMessage(msg *schema.
 	if msg.Content != "" {
 		inputItemMessage.Content = append(inputItemMessage.Content, &responses.ContentItem{Union: &responses.ContentItem_Text{
 			Text: &responses.ContentItemText{
-				Type: responses.ContentItemType_input_text,
+				Type: responses.ContentItemType_output_text,
 				Text: msg.Content,
 			},
 		}})
@@ -870,7 +935,7 @@ func (cm *ResponsesAPIChatModel) toArkAssistantRoleItemInputMessage(msg *schema.
 			}
 			inputItemMessage.Content = append(inputItemMessage.Content, &responses.ContentItem{Union: &responses.ContentItem_Text{
 				Text: &responses.ContentItemText{
-					Type: responses.ContentItemType_input_text,
+					Type: responses.ContentItemType_output_text,
 					Text: c.Text,
 				},
 			}})
@@ -984,6 +1049,28 @@ func (cm *ResponsesAPIChatModel) toTools(tis []*schema.ToolInfo) ([]*responses.R
 	return tools, nil
 }
 
+func reasoningOutputPart(r *responses.ItemReasoning) schema.MessageOutputPart {
+	part := schema.MessageOutputPart{Type: schema.ChatMessagePartTypeReasoning}
+	var rawReasoning arkRawReasoningContent
+	for _, c := range r.GetContent() {
+		if c.GetText() != nil && c.GetText().GetType() == responses.ContentItemType_reasoning_text {
+			rawReasoning = append(rawReasoning, c.GetText().GetText())
+		}
+	}
+	var summaries []string
+	for _, s := range r.GetSummary() {
+		if s.Text != "" {
+			summaries = append(summaries, s.Text)
+		}
+	}
+	text := strings.Join(summaries, "\n\n")
+	if len(rawReasoning) > 0 {
+		part.Extra = map[string]any{keyOfRawReasoningContent: rawReasoning}
+	}
+	part.Reasoning = &schema.MessageOutputReasoning{Text: text, Signature: r.GetEncryptedContent()}
+	return part
+}
+
 func (cm *ResponsesAPIChatModel) toOutputMessage(resp *responses.ResponseObject, cache *cacheConfig) (*schema.Message, error) {
 	msg := &schema.Message{
 		Role: schema.Assistant,
@@ -1017,55 +1104,46 @@ func (cm *ResponsesAPIChatModel) toOutputMessage(resp *responses.ResponseObject,
 		return nil, fmt.Errorf("received empty output from ARK")
 	}
 
+	var text, reasoning strings.Builder
 	for _, item := range resp.Output {
 		switch asItem := item.GetUnion().(type) {
 		case *responses.OutputItem_OutputMessage:
 			if asItem.OutputMessage == nil {
 				continue
 			}
-			isMultiContent := len(asItem.OutputMessage.Content) > 1
 			for _, content := range asItem.OutputMessage.Content {
 				if content.GetText() == nil {
 					continue
 				}
-				if !isMultiContent {
-					msg.Content = content.GetText().GetText()
-				} else {
-					msg.AssistantGenMultiContent = append(msg.AssistantGenMultiContent, schema.MessageOutputPart{
-						Type: schema.ChatMessagePartTypeText,
-						Text: content.GetText().GetText(),
-					})
-				}
+				part := schema.MessageOutputPart{Type: schema.ChatMessagePartTypeText, Text: content.GetText().GetText()}
+				msg.AssistantGenMultiContent = append(msg.AssistantGenMultiContent, part)
+				text.WriteString(part.Text)
 			}
-
 		case *responses.OutputItem_Reasoning:
 			if asItem.Reasoning == nil {
 				continue
 			}
-			for _, s := range asItem.Reasoning.GetSummary() {
-				if s.Text == "" {
-					continue
-				}
-				if msg.ReasoningContent == "" {
-					msg.ReasoningContent = s.Text
-					continue
-				}
-				msg.ReasoningContent = fmt.Sprintf("%s\n\n%s", msg.ReasoningContent, s.Text)
+			part := reasoningOutputPart(asItem.Reasoning)
+			msg.AssistantGenMultiContent = append(msg.AssistantGenMultiContent, part)
+			if reasoning.Len() > 0 && part.Reasoning.Text != "" {
+				reasoning.WriteString("\n\n")
 			}
-
+			reasoning.WriteString(part.Reasoning.Text)
 		case *responses.OutputItem_FunctionToolCall:
 			if asItem.FunctionToolCall == nil {
 				continue
 			}
 			msg.ToolCalls = append(msg.ToolCalls, schema.ToolCall{
-				ID:   asItem.FunctionToolCall.CallId,
-				Type: asItem.FunctionToolCall.Type.String(),
-				Function: schema.FunctionCall{
-					Name:      asItem.FunctionToolCall.Name,
-					Arguments: asItem.FunctionToolCall.Arguments,
-				},
+				ID:       asItem.FunctionToolCall.CallId,
+				Type:     asItem.FunctionToolCall.Type.String(),
+				Function: schema.FunctionCall{Name: asItem.FunctionToolCall.Name, Arguments: asItem.FunctionToolCall.Arguments},
 			})
 		}
+	}
+	msg.Content = text.String()
+	msg.ReasoningContent = reasoning.String()
+	if msg.ReasoningContent != "" {
+		setReasoningContent(msg, msg.ReasoningContent)
 	}
 
 	return msg, nil
@@ -1120,9 +1198,89 @@ func (cm *ResponsesAPIChatModel) toCallbackConfig(req *responses.ResponsesReques
 	}
 }
 
-func (cm *ResponsesAPIChatModel) receivedStreamResponse(streamReader *utils.ResponsesStreamReader,
-	config *model.Config, cacheConfig *cacheConfig, sw *schema.StreamWriter[*model.CallbackOutput]) {
+type responseContentStream struct {
+	textPartIndexes map[responseTextPartKey]int
+	reasoningStates map[int64]*responseReasoningState
+	nextPartIndex   int
+	summaryStarted  bool
+}
+
+type responseTextPartKey struct {
+	outputIndex, contentIndex int64
+}
+
+type responseReasoningState struct {
+	partIndex        int
+	summaryStarted   bool
+	lastSummaryIndex int64
+}
+
+func (s *responseContentStream) textChunk(outputIndex, contentIndex int64, text string) *schema.Message {
+	if s.textPartIndexes == nil {
+		s.textPartIndexes = make(map[responseTextPartKey]int)
+	}
+	key := responseTextPartKey{outputIndex: outputIndex, contentIndex: contentIndex}
+	partIndex, exists := s.textPartIndexes[key]
+	if !exists {
+		partIndex = s.nextPartIndex
+		s.nextPartIndex++
+		s.textPartIndexes[key] = partIndex
+	}
+	return &schema.Message{
+		Role:    schema.Assistant,
+		Content: text,
+		AssistantGenMultiContent: []schema.MessageOutputPart{{
+			Type:          schema.ChatMessagePartTypeText,
+			Text:          text,
+			StreamingMeta: &schema.MessageStreamingMeta{Index: partIndex},
+		}},
+	}
+}
+
+func (s *responseContentStream) reasoningState(outputIndex int64) *responseReasoningState {
+	if s.reasoningStates == nil {
+		s.reasoningStates = make(map[int64]*responseReasoningState)
+	}
+	state := s.reasoningStates[outputIndex]
+	if state == nil {
+		state = &responseReasoningState{partIndex: s.nextPartIndex, lastSummaryIndex: -1}
+		s.nextPartIndex++
+		s.reasoningStates[outputIndex] = state
+	}
+	return state
+}
+
+func (s *responseContentStream) summaryChunk(outputIndex, summaryIndex int64, text string) *schema.Message {
+	state := s.reasoningState(outputIndex)
+	partSummary, messageSummary := text, text
+	if text != "" {
+		if state.summaryStarted && state.lastSummaryIndex != summaryIndex {
+			partSummary = "\n\n" + text
+		}
+		messageSummary = partSummary
+		if !state.summaryStarted && s.summaryStarted {
+			messageSummary = "\n\n" + text
+		}
+		state.summaryStarted = true
+		state.lastSummaryIndex = summaryIndex
+		s.summaryStarted = true
+	}
+	msg := &schema.Message{
+		Role:             schema.Assistant,
+		ReasoningContent: messageSummary,
+		AssistantGenMultiContent: []schema.MessageOutputPart{{
+			Type:          schema.ChatMessagePartTypeReasoning,
+			Reasoning:     &schema.MessageOutputReasoning{Text: partSummary},
+			StreamingMeta: &schema.MessageStreamingMeta{Index: state.partIndex},
+		}},
+	}
+	setReasoningContent(msg, msg.ReasoningContent)
+	return msg
+}
+
+func (cm *ResponsesAPIChatModel) receivedStreamResponse(streamReader *utils.ResponsesStreamReader, config *model.Config, cacheConfig *cacheConfig, sw *schema.StreamWriter[*model.CallbackOutput], thinking *arkModel.Thinking) {
 	var itemFunctionToolCall *responses.ItemFunctionToolCall
+	contentStream := &responseContentStream{}
 
 	for {
 		event, err := streamReader.Recv()
@@ -1141,23 +1299,28 @@ func (cm *ResponsesAPIChatModel) receivedStreamResponse(streamReader *utils.Resp
 			}
 			msg := &schema.Message{Role: schema.Assistant}
 			cm.setStreamChunkDefaultExtra(msg, ev.Response.Response, cacheConfig)
-			cm.sendCallbackOutput(sw, config, ev.Response.Response.Model, msg)
+			cm.sendCallbackOutput(sw, config, ev.Response.Response.Model, msg, thinking)
 
 		case *responses.Event_ResponseCompleted:
 			if ev.ResponseCompleted == nil || ev.ResponseCompleted.Response == nil {
 				continue
 			}
+
 			msg := cm.handleCompletedStreamEvent(ev.ResponseCompleted.Response)
 			cm.setStreamChunkDefaultExtra(msg, ev.ResponseCompleted.Response, cacheConfig)
-			cm.sendCallbackOutput(sw, config, ev.ResponseCompleted.Response.Model, msg)
+			cm.sendCallbackOutput(sw, config, ev.ResponseCompleted.Response.Model, msg, thinking)
 
 		case *responses.Event_Error:
-			sw.Send(nil, fmt.Errorf("received error: %s", ev.Error.Message))
+			_ = sw.Send(nil, &arkModel.APIError{
+				Code: ev.Error.GetCode(), Message: ev.Error.Message, Param: ev.Error.Param, Type: "error",
+			})
+			return
 
 		case *responses.Event_ResponseIncomplete:
 			if ev.ResponseIncomplete == nil || ev.ResponseIncomplete.Response == nil || ev.ResponseIncomplete.Response.IncompleteDetails == nil {
 				continue
 			}
+
 			detail := ev.ResponseIncomplete.Response.IncompleteDetails.Reason
 			msg := &schema.Message{
 				Role: schema.Assistant,
@@ -1167,32 +1330,45 @@ func (cm *ResponsesAPIChatModel) receivedStreamResponse(streamReader *utils.Resp
 				},
 			}
 			cm.setStreamChunkDefaultExtra(msg, ev.ResponseIncomplete.Response, cacheConfig)
-			cm.sendCallbackOutput(sw, config, ev.ResponseIncomplete.Response.Model, msg)
+			cm.sendCallbackOutput(sw, config, ev.ResponseIncomplete.Response.Model, msg, thinking)
 
 		case *responses.Event_ResponseFailed:
 			if ev.ResponseFailed == nil || ev.ResponseFailed.Response == nil {
 				continue
 			}
-			var errorMessage string
-			if ev.ResponseFailed.Response.Error != nil {
-				errorMessage = ev.ResponseFailed.Response.Error.Message
-			}
-			msg := &schema.Message{
-				Role: schema.Assistant,
-				ResponseMeta: &schema.ResponseMeta{
-					FinishReason: errorMessage,
-					Usage:        cm.toEinoTokenUsage(ev.ResponseFailed.Response.Usage),
-				},
-			}
-			cm.setStreamChunkDefaultExtra(msg, ev.ResponseFailed.Response, cacheConfig)
-			cm.sendCallbackOutput(sw, config, ev.ResponseFailed.Response.Model, msg)
+			responseErr := ev.ResponseFailed.Response.Error
+			_ = sw.Send(nil, &arkModel.APIError{
+				Code: responseErr.GetCode(), Message: responseErr.GetMessage(), Type: "response.failed",
+			})
+			return
 
 		case *responses.Event_Item:
 			if ev.Item == nil || ev.Item.GetItem() == nil || ev.Item.GetItem().GetUnion() == nil {
 				continue
 			}
+
 			if outputItemFuncCall, ok := ev.Item.GetItem().GetUnion().(*responses.OutputItem_FunctionToolCall); ok {
 				itemFunctionToolCall = outputItemFuncCall.FunctionToolCall
+			}
+
+		case *responses.Event_ItemDone:
+			if ev.ItemDone == nil || ev.ItemDone.Item == nil {
+				continue
+			}
+			if r := ev.ItemDone.Item.GetReasoning(); r != nil {
+				state := contentStream.reasoningState(ev.ItemDone.OutputIndex)
+				if r.GetEncryptedContent() == "" {
+					continue
+				}
+				msg := &schema.Message{
+					Role: schema.Assistant,
+					AssistantGenMultiContent: []schema.MessageOutputPart{{
+						Type:          schema.ChatMessagePartTypeReasoning,
+						Reasoning:     &schema.MessageOutputReasoning{Signature: r.GetEncryptedContent()},
+						StreamingMeta: &schema.MessageStreamingMeta{Index: state.partIndex},
+					}},
+				}
+				cm.sendCallbackOutput(sw, config, "", msg, thinking)
 			}
 
 		case *responses.Event_FunctionCallArguments:
@@ -1218,30 +1394,41 @@ func (cm *ResponsesAPIChatModel) receivedStreamResponse(streamReader *utils.Resp
 						},
 					},
 				}
-				cm.sendCallbackOutput(sw, config, "", msg)
+				cm.sendCallbackOutput(sw, config, "", msg, thinking)
 			}
 
 		case *responses.Event_ReasoningText:
 			if ev.ReasoningText == nil || ev.ReasoningText.Delta == nil {
 				continue
 			}
-			delta := *ev.ReasoningText.Delta
-			msg := &schema.Message{
-				Role:             schema.Assistant,
-				ReasoningContent: delta,
+			msg := contentStream.summaryChunk(ev.ReasoningText.OutputIndex, ev.ReasoningText.SummaryIndex, *ev.ReasoningText.Delta)
+			cm.sendCallbackOutput(sw, config, "", msg, thinking)
+
+		case *responses.Event_ReasoningRawTextDelta:
+			if ev.ReasoningRawTextDelta == nil || ev.ReasoningRawTextDelta.Delta == nil {
+				continue
 			}
-			setReasoningContent(msg, delta)
-			cm.sendCallbackOutput(sw, config, "", msg)
+			state := contentStream.reasoningState(ev.ReasoningRawTextDelta.OutputIndex)
+			contentIndex := ev.ReasoningRawTextDelta.ContentIndex
+			rawContent := make(arkRawReasoningContent, int(contentIndex)+1)
+			rawContent[contentIndex] = *ev.ReasoningRawTextDelta.Delta
+			msg := &schema.Message{
+				Role: schema.Assistant,
+				AssistantGenMultiContent: []schema.MessageOutputPart{{
+					Type:          schema.ChatMessagePartTypeReasoning,
+					Reasoning:     &schema.MessageOutputReasoning{},
+					Extra:         map[string]any{keyOfRawReasoningContent: rawContent},
+					StreamingMeta: &schema.MessageStreamingMeta{Index: state.partIndex},
+				}},
+			}
+			cm.sendCallbackOutput(sw, config, "", msg, thinking)
 
 		case *responses.Event_Text:
 			if ev.Text == nil || ev.Text.Delta == nil {
 				continue
 			}
-			msg := &schema.Message{
-				Role:    schema.Assistant,
-				Content: *ev.Text.Delta,
-			}
-			cm.sendCallbackOutput(sw, config, "", msg)
+			msg := contentStream.textChunk(ev.Text.OutputIndex, ev.Text.ContentIndex, *ev.Text.Delta)
+			cm.sendCallbackOutput(sw, config, "", msg, thinking)
 
 		}
 
@@ -1263,8 +1450,7 @@ func (cm *ResponsesAPIChatModel) setStreamChunkDefaultExtra(msg *schema.Message,
 
 }
 
-func (cm *ResponsesAPIChatModel) sendCallbackOutput(sw *schema.StreamWriter[*model.CallbackOutput], reqConf *model.Config, modelName string,
-	msg *schema.Message) {
+func (cm *ResponsesAPIChatModel) sendCallbackOutput(sw *schema.StreamWriter[*model.CallbackOutput], reqConf *model.Config, modelName string, msg *schema.Message, thinking *arkModel.Thinking) {
 
 	var token *model.TokenUsage
 	if msg.ResponseMeta != nil && msg.ResponseMeta.Usage != nil {
@@ -1278,11 +1464,11 @@ func (cm *ResponsesAPIChatModel) sendCallbackOutput(sw *schema.StreamWriter[*mod
 		}
 	}
 
-	var extra map[string]any
+	extra := map[string]any{
+		callbackExtraKeyThinking: thinking,
+	}
 	if len(modelName) > 0 {
-		extra = map[string]any{
-			callbackExtraModelName: modelName,
-		}
+		extra[callbackExtraModelName] = modelName
 	}
 
 	sw.Send(&model.CallbackOutput{
@@ -1448,6 +1634,17 @@ func convUserInputMultiContentToContentItems(parts []schema.MessageInputPart) ([
 	return items, nil
 }
 func convMsgInputImageToResponseContentItem(image *schema.MessageInputImage) (*responses.ContentItem, error) {
+	if image.URL == nil && image.Base64Data == nil && image.FileID != nil {
+		if err := validateInputFileID(image.MessagePartCommon); err != nil {
+			return nil, err
+		}
+		item := &responses.ContentItemImage{Type: responses.ContentItemType_input_image, FileId: image.FileID}
+		if err := toContentItemImageDetail(item, image.Detail); err != nil {
+			return nil, err
+		}
+		return &responses.ContentItem{Union: &responses.ContentItem_Image{Image: item}}, nil
+	}
+
 	imageURL, err := convMessagePartCommonToURL(image.MessagePartCommon)
 	if err != nil {
 		return nil, fmt.Errorf("convert message input image failed err: %w", err)
@@ -1468,6 +1665,14 @@ func convMsgInputImageToResponseContentItem(image *schema.MessageInputImage) (*r
 }
 
 func convMsgInputVideoToResponseContentItem(video *schema.MessageInputVideo) (*responses.ContentItem, error) {
+	if video.URL == nil && video.Base64Data == nil && video.FileID != nil {
+		if err := validateInputFileID(video.MessagePartCommon); err != nil {
+			return nil, err
+		}
+		item := &responses.ContentItemVideo{Type: responses.ContentItemType_input_video, FileId: video.FileID}
+		return &responses.ContentItem{Union: &responses.ContentItem_Video{Video: item}}, nil
+	}
+
 	videoURL, err := convMessagePartCommonToURL(video.MessagePartCommon)
 	if err != nil {
 		return nil, fmt.Errorf("convert message input video failed err: %w", err)
@@ -1493,6 +1698,14 @@ func convMsgInputVideoToResponseContentItem(video *schema.MessageInputVideo) (*r
 }
 
 func convMsgInputAudioToResponseContentItem(audio *schema.MessageInputAudio) (*responses.ContentItem, error) {
+	if audio.URL == nil && audio.Base64Data == nil && audio.FileID != nil {
+		if err := validateInputFileID(audio.MessagePartCommon); err != nil {
+			return nil, err
+		}
+		item := &responses.ContentItemAudio{Type: responses.ContentItemType_input_audio, FileId: audio.FileID}
+		return &responses.ContentItem{Union: &responses.ContentItem_Audio{Audio: item}}, nil
+	}
+
 	audioURL, err := convMessagePartCommonToURL(audio.MessagePartCommon)
 	if err != nil {
 		return nil, fmt.Errorf("convert message input audio failed err: %w", err)
@@ -1512,6 +1725,17 @@ func convMsgInputAudioToResponseContentItem(audio *schema.MessageInputAudio) (*r
 }
 
 func convMsgInputFileToResponseContentItem(file *schema.MessageInputFile) (*responses.ContentItem, error) {
+	if file.URL == nil && file.Base64Data == nil && file.FileID != nil {
+		if err := validateInputFileID(file.MessagePartCommon); err != nil {
+			return nil, err
+		}
+		item := &responses.ContentItemFile{Type: responses.ContentItemType_input_file, FileId: file.FileID}
+		if file.Name != "" {
+			item.Filename = &file.Name
+		}
+		return &responses.ContentItem{Union: &responses.ContentItem_File{File: item}}, nil
+	}
+
 	var (
 		fileURL  string
 		err      error
@@ -1753,4 +1977,14 @@ func (cm *ResponsesAPIChatModel) CreatePrefixCache(ctx context.Context, prefix [
 	}
 
 	return info, nil
+}
+
+func validateInputFileID(common schema.MessagePartCommon) error {
+	if common.FileID == nil {
+		return nil
+	}
+	if *common.FileID == "" {
+		return fmt.Errorf("FileID must not be empty")
+	}
+	return nil
 }

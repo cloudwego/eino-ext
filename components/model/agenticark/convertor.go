@@ -23,6 +23,7 @@ import (
 
 	"github.com/bytedance/sonic"
 	"github.com/cloudwego/eino/schema"
+	openaischema "github.com/cloudwego/eino/schema/openai"
 	"github.com/eino-contrib/jsonschema"
 	"github.com/volcengine/volcengine-go-sdk/service/arkruntime/model/responses"
 	"golang.org/x/sync/errgroup"
@@ -447,7 +448,7 @@ func userInputTextToInputItem(role responses.MessageRole_Enum, block *schema.Use
 }
 
 func userInputImageToInputItem(role responses.MessageRole_Enum, block *schema.UserInputImage) (inputItem *responses.InputItem, err error) {
-	imageURL, err := resolveURL(block.URL, block.Base64Data, block.MIMEType)
+	imageURL, fileID, err := resolveInputSource(block.URL, block.Base64Data, block.MIMEType, block.FileID)
 	if err != nil {
 		return nil, err
 	}
@@ -461,7 +462,8 @@ func userInputImageToInputItem(role responses.MessageRole_Enum, block *schema.Us
 		Union: &responses.ContentItem_Image{
 			Image: &responses.ContentItemImage{
 				Type:     responses.ContentItemType_input_image,
-				ImageUrl: &imageURL,
+				ImageUrl: optionalString(imageURL),
+				FileId:   optionalString(fileID),
 				Detail:   detail,
 			},
 		},
@@ -481,6 +483,9 @@ func userInputImageToInputItem(role responses.MessageRole_Enum, block *schema.Us
 }
 
 func toContentItemImageDetail(detail schema.ImageURLDetail) (*responses.ContentItemImageDetail_Enum, error) {
+	if detail == "" {
+		return nil, nil
+	}
 	switch detail {
 	case schema.ImageURLDetailHigh:
 		return responses.ContentItemImageDetail_high.Enum(), nil
@@ -494,7 +499,7 @@ func toContentItemImageDetail(detail schema.ImageURLDetail) (*responses.ContentI
 }
 
 func userInputVideoToInputItem(role responses.MessageRole_Enum, block *schema.UserInputVideo) (inputItem *responses.InputItem, err error) {
-	videoURL, err := resolveURL(block.URL, block.Base64Data, block.MIMEType)
+	videoURL, fileID, err := resolveInputSource(block.URL, block.Base64Data, block.MIMEType, block.FileID)
 	if err != nil {
 		return nil, err
 	}
@@ -509,6 +514,7 @@ func userInputVideoToInputItem(role responses.MessageRole_Enum, block *schema.Us
 			Video: &responses.ContentItemVideo{
 				Type:     responses.ContentItemType_input_video,
 				VideoUrl: videoURL,
+				FileId:   optionalString(fileID),
 				Fps:      fpsPtr,
 			},
 		},
@@ -528,7 +534,7 @@ func userInputVideoToInputItem(role responses.MessageRole_Enum, block *schema.Us
 }
 
 func userInputAudioToInputItem(role responses.MessageRole_Enum, block *schema.UserInputAudio) (inputItem *responses.InputItem, err error) {
-	audioURL, err := resolveURL(block.URL, block.Base64Data, block.MIMEType)
+	audioURL, fileID, err := resolveInputSource(block.URL, block.Base64Data, block.MIMEType, block.FileID)
 	if err != nil {
 		return nil, err
 	}
@@ -538,6 +544,7 @@ func userInputAudioToInputItem(role responses.MessageRole_Enum, block *schema.Us
 			Audio: &responses.ContentItemAudio{
 				Type:     responses.ContentItemType_input_audio,
 				AudioUrl: audioURL,
+				FileId:   optionalString(fileID),
 			},
 		},
 	}
@@ -565,8 +572,10 @@ func userInputFileToInputItem(role responses.MessageRole_Enum, block *schema.Use
 		fileItem.FileUrl = &block.URL
 	} else if block.Base64Data != "" {
 		fileItem.FileData = &block.Base64Data
+	} else if block.FileID != "" {
+		fileItem.FileId = &block.FileID
 	} else {
-		return nil, fmt.Errorf("file input must have either URL or Base64Data")
+		return nil, fmt.Errorf("file input must have URL, Base64Data or FileID")
 	}
 
 	contentItem := &responses.ContentItem{
@@ -698,17 +707,38 @@ func reasoningToInputItem(block *schema.ContentBlock) (item *responses.InputItem
 
 	id, _ := getItemID(block)
 	status, _ := GetItemStatus(block)
+	reasoning := &responses.ItemReasoning{
+		Type:             responses.ItemType_reasoning,
+		Id:               ptrIfNonZero(id),
+		Status:           responses.ItemStatus_Enum(responses.ItemStatus_Enum_value[status]),
+		EncryptedContent: ptrIfNonZero(content.Signature),
+	}
+	if content.Text != "" {
+		reasoning.Summary = []*responses.ReasoningSummaryPart{
+			{Text: content.Text},
+		}
+	}
+
+	if content.OpenAIExtension != nil {
+		reasoning.Content = make([]*responses.OutputContentItem, 0, len(content.OpenAIExtension.Content))
+		for _, c := range content.OpenAIExtension.Content {
+			if c == nil {
+				continue
+			}
+			reasoning.Content = append(reasoning.Content, &responses.OutputContentItem{
+				Union: &responses.OutputContentItem_Text{
+					Text: &responses.OutputContentItemText{
+						Type: responses.ContentItemType_reasoning_text,
+						Text: c.Text,
+					},
+				},
+			})
+		}
+	}
 
 	item = &responses.InputItem{
 		Union: &responses.InputItem_Reasoning{
-			Reasoning: &responses.ItemReasoning{
-				Type:   responses.ItemType_reasoning,
-				Id:     ptrIfNonZero(id),
-				Status: responses.ItemStatus_Enum(responses.ItemStatus_Enum_value[status]),
-				Summary: []*responses.ReasoningSummaryPart{
-					{Text: content.Text},
-				},
-			},
+			Reasoning: reasoning,
 		},
 	}
 
@@ -1646,9 +1676,25 @@ func reasoningToContentBlocks(item *responses.OutputItem_Reasoning) (block *sche
 		text.WriteString(s.Text)
 	}
 
-	block = schema.NewContentBlock(&schema.Reasoning{
-		Text: text.String(),
-	})
+	content := &schema.Reasoning{
+		Text:      text.String(),
+		Signature: reasoning.GetEncryptedContent(),
+	}
+	if len(reasoning.Content) > 0 {
+		content.OpenAIExtension = &openaischema.ReasoningExtension{
+			Content: make([]*openaischema.ReasoningContent, 0, len(reasoning.Content)),
+		}
+		for _, c := range reasoning.Content {
+			if c == nil || c.GetText() == nil {
+				continue
+			}
+			content.OpenAIExtension.Content = append(content.OpenAIExtension.Content, &openaischema.ReasoningContent{
+				Text: c.GetText().Text,
+			})
+		}
+	}
+
+	block = schema.NewContentBlock(content)
 
 	if reasoning.Id != nil {
 		setItemID(block, *reasoning.Id)
@@ -1856,6 +1902,7 @@ func toResponseMetaExtension(resp *responses.ResponseObject) *ResponseMetaExtens
 		Thinking:           thinking,
 		ExpireAt:           resp.ExpireAt,
 		ServiceTier:        serviceTier,
+		PromptCacheKey:     resp.GetPromptCacheKey(),
 	}
 
 	return extension
@@ -1886,4 +1933,23 @@ func ensureDataURL(base64Data, mimeType string) (string, error) {
 		return "", fmt.Errorf("mimeType is required")
 	}
 	return fmt.Sprintf("data:%s;base64,%s", mimeType, base64Data), nil
+}
+
+func optionalString(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
+}
+
+func resolveInputSource(url, base64Data, mimeType, fileID string) (inputURL, inputFileID string, err error) {
+	if url != "" || base64Data != "" {
+		inputURL, err = resolveURL(url, base64Data, mimeType)
+		return inputURL, "", err
+	}
+	if fileID != "" {
+		return "", fileID, nil
+	}
+	inputURL, err = resolveURL(url, base64Data, mimeType)
+	return inputURL, "", err
 }

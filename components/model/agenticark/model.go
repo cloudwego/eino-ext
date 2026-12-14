@@ -99,8 +99,13 @@ type Config struct {
 	TopP *float32
 
 	// ServiceTier specifies the service tier to use for the request.
+	// It can be overridden per request with WithServiceTier.
 	// Optional.
 	ServiceTier *responses.ResponsesServiceTier_Enum
+
+	// PromptCacheKey is an optional routing key for implicit caching.
+	// An empty value omits the key from the request.
+	PromptCacheKey string
 
 	// Text specifies text generation configuration options.
 	// Optional.
@@ -205,6 +210,7 @@ func buildClient(config *Config) (*Model, error) {
 		temperature:             config.Temperature,
 		topP:                    config.TopP,
 		serviceTier:             config.ServiceTier,
+		promptCacheKey:          config.PromptCacheKey,
 		text:                    config.Text,
 		thinking:                config.Thinking,
 		reasoning:               config.Reasoning,
@@ -231,6 +237,7 @@ type Model struct {
 	temperature       *float32
 	topP              *float32
 	serviceTier       *responses.ResponsesServiceTier_Enum
+	promptCacheKey    string
 	text              *responses.ResponsesText
 	thinking          *responses.ResponsesThinking
 	reasoning         *responses.ResponsesReasoning
@@ -352,29 +359,18 @@ func (m *Model) Stream(ctx context.Context, input []*schema.AgenticMessage, opts
 			sw.Close()
 		}()
 
-		receivedStreamResponse(responseStreamReader, config, sw)
+		receivedStreamResponse(responseStreamReader, config, sw, m.enableAutoCache)
 
 	}()
 
-	ctx, nsr := callbacks.OnEndWithStreamOutput(ctx, schema.StreamReaderWithConvert(sr,
-		func(src *model.AgenticCallbackOutput) (callbacks.CallbackOutput, error) {
-			if src.Extra == nil {
-				src.Extra = make(map[string]any)
-			}
-			return src, nil
-		},
-	))
+	ctx, nsr := callbacks.OnEndWithStreamOutput(ctx, sr)
 
 	outStream = schema.StreamReaderWithConvert(nsr,
-		func(src callbacks.CallbackOutput) (*schema.AgenticMessage, error) {
-			s := src.(*model.AgenticCallbackOutput)
-			if s.Message == nil {
+		func(src *model.AgenticCallbackOutput) (*schema.AgenticMessage, error) {
+			if src.Message == nil {
 				return nil, schema.ErrNoValue
 			}
-			if m.enableAutoCache {
-				setAutoCached(s.Message)
-			}
-			return s.Message, nil
+			return src.Message, nil
 		},
 	)
 
@@ -594,6 +590,8 @@ func (m *Model) getOptions(opts []model.Option) (*model.Options, *arkOptions, er
 	}, opts...)
 
 	arkOpts := model.GetImplSpecificOptions(&arkOptions{
+		serviceTier:       m.serviceTier,
+		promptCacheKey:    m.promptCacheKey,
 		reasoning:         m.reasoning,
 		thinking:          m.thinking,
 		text:              m.text,
@@ -657,9 +655,6 @@ func (m *Model) genRequestAndOptions(in []*schema.AgenticMessage, options *model
 func (m *Model) prePopulateConfig(responseReq *responses.ResponsesRequest, options *model.Options,
 	specOptions *arkOptions) error {
 
-	// instance configuration
-	responseReq.ServiceTier = m.serviceTier
-
 	// options configuration
 	if options.TopP != nil {
 		responseReq.TopP = ptrOf(float64(*options.TopP))
@@ -676,6 +671,11 @@ func (m *Model) prePopulateConfig(responseReq *responses.ResponsesRequest, optio
 	}
 
 	// specific options configuration
+	responseReq.ServiceTier = m.serviceTier
+	if specOptions.serviceTier != nil {
+		responseReq.ServiceTier = specOptions.serviceTier
+	}
+	responseReq.PromptCacheKey = ptrIfNonZero(specOptions.promptCacheKey)
 	responseReq.Thinking = specOptions.thinking
 	responseReq.Reasoning = specOptions.reasoning
 	responseReq.Text = specOptions.text

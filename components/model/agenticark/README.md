@@ -130,9 +130,14 @@ type Config struct {
     TopP *float32
     
     // ServiceTier specifies the service tier to use for the request.
+    // It can be overridden per request with WithServiceTier.
     // Optional.
     ServiceTier *responses.ResponsesServiceTier_Enum
-    
+
+    // PromptCacheKey is an optional routing key for implicit caching.
+    // An empty value omits the key from the request.
+    PromptCacheKey string
+
     // Text specifies text generation configuration options.
     // Optional.
     Text *responses.ResponsesText
@@ -200,7 +205,8 @@ type ResponseMetaExtension struct {
 	PreviousResponseID string             // ID of the previous response in a multi-turn chain
 	Thinking           *ResponseThinking  // thinking mode reported by the server
 	ExpireAt           *int64             // Unix timestamp when the cached response expires
-	ServiceTier        ServiceTier        // auto / default
+	ServiceTier        ServiceTier        // auto / default / fast
+	PromptCacheKey     string             // cache routing key reported by Ark, empty if absent
 	StreamingError     *StreamingResponseError // error surfaced during streaming
 }
 ```
