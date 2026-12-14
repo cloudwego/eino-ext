@@ -265,6 +265,7 @@ type streamReceiver struct {
 	Options *model.Options
 
 	ProcessingAssistantGenTextBlockIndex map[string]map[int]bool
+	AssistantMessagePhases               map[string]responses.ResponseOutputMessagePhase
 
 	MaxBlockIndex int
 	IndexMapper   map[string]int
@@ -282,6 +283,7 @@ func newStreamReceiver(options *model.Options) *streamReceiver {
 	return &streamReceiver{
 		Options:                              options,
 		ProcessingAssistantGenTextBlockIndex: map[string]map[int]bool{},
+		AssistantMessagePhases:               map[string]responses.ResponseOutputMessagePhase{},
 		MaxBlockIndex:                        -1,
 		IndexMapper:                          map[string]int{},
 		MaxReasoningSummaryIndex:             map[string]int{},
@@ -343,6 +345,11 @@ func (r *streamReceiver) getTextAnnotationIndex(outputIdx, contentIdx, annotatio
 
 func (r *streamReceiver) itemAddedEventToContentBlock(ev responses.ResponseOutputItemAddedEvent) (blocks []*schema.ContentBlock, err error) {
 	switch item := ev.Item.AsAny().(type) {
+	case responses.ResponseOutputMessage:
+		if item.Phase != "" {
+			r.AssistantMessagePhases[item.ID] = item.Phase
+		}
+
 	case responses.ResponseFunctionToolCall:
 		block, err := r.itemAddedEventFunctionToolCallToContentBlock(ev.OutputIndex, item)
 		if err != nil {
@@ -578,7 +585,15 @@ func (r *streamReceiver) itemDoneEventOutputMessageToContentBlock(item responses
 		return nil, fmt.Errorf("item %s not found in processing queue", item.ID)
 	}
 
-	for idx := range indices {
+	phase := item.Phase
+	if phase == "" {
+		phase = r.AssistantMessagePhases[item.ID]
+	}
+	for idx, processing := range indices {
+		// 已结束的文本 part 仍需接收 item.done 中后到或修正后的 phase，正文不重复发送。
+		if !processing && phase == "" {
+			continue
+		}
 		meta := &schema.StreamingMeta{Index: idx}
 		block := schema.NewContentBlockChunk(&schema.AssistantGenText{}, meta)
 
@@ -586,9 +601,12 @@ func (r *streamReceiver) itemDoneEventOutputMessageToContentBlock(item responses
 		if string(item.Status) != "" {
 			setItemStatus(block, string(item.Status))
 		}
+		setItemPhase(block, string(phase))
 
 		blocks = append(blocks, block)
 	}
+	delete(r.ProcessingAssistantGenTextBlockIndex, item.ID)
+	delete(r.AssistantMessagePhases, item.ID)
 
 	return blocks, nil
 }
@@ -828,6 +846,9 @@ func (r *streamReceiver) contentPartAddedEventToContentBlock(ev responses.Respon
 
 	setItemStatus(block, string(responses.ResponseStatusInProgress))
 	setItemID(block, ev.ItemID)
+	if block.Type == schema.ContentBlockTypeAssistantGenText {
+		setItemPhase(block, string(r.AssistantMessagePhases[ev.ItemID]))
+	}
 
 	return block, nil
 }
@@ -843,7 +864,8 @@ func (r *streamReceiver) contentPartDoneEventToContentBlock(ev responses.Respons
 			return nil, fmt.Errorf("item %q has no processing assistant gen text block index", ev.ItemID)
 		}
 
-		delete(indices, blockIdx)
+		// 保留文本块索引至 item.done，接收消息级元数据；false 表示 part 已结束。
+		indices[blockIdx] = false
 
 		meta := &schema.StreamingMeta{Index: blockIdx}
 		block = schema.NewContentBlockChunk(&schema.AssistantGenText{}, meta)
@@ -859,6 +881,9 @@ func (r *streamReceiver) contentPartDoneEventToContentBlock(ev responses.Respons
 
 	setItemStatus(block, string(responses.ResponseStatusCompleted))
 	setItemID(block, ev.ItemID)
+	if block.Type == schema.ContentBlockTypeAssistantGenText {
+		setItemPhase(block, string(r.AssistantMessagePhases[ev.ItemID]))
+	}
 
 	return block, nil
 }
@@ -876,6 +901,7 @@ func (r *streamReceiver) refusalDeltaEventToContentBlock(ev responses.ResponseRe
 	}, meta)
 
 	setItemID(block, ev.ItemID)
+	setItemPhase(block, string(r.AssistantMessagePhases[ev.ItemID]))
 
 	return block
 }
@@ -889,6 +915,7 @@ func (r *streamReceiver) outputTextDeltaEventToContentBlock(ev responses.Respons
 	}, meta)
 
 	setItemID(block, ev.ItemID)
+	setItemPhase(block, string(r.AssistantMessagePhases[ev.ItemID]))
 
 	return block
 }
@@ -923,6 +950,7 @@ func (r *streamReceiver) annotationAddedEventToContentBlock(ev responses.Respons
 	block = schema.NewContentBlockChunk(genText, meta)
 
 	setItemID(block, ev.ItemID)
+	setItemPhase(block, string(r.AssistantMessagePhases[ev.ItemID]))
 
 	return block, nil
 }

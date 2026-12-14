@@ -17,6 +17,8 @@
 package agenticopenai
 
 import (
+	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/bytedance/mockey"
@@ -27,6 +29,7 @@ import (
 	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/responses"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestToSystemRoleInputItems(t *testing.T) {
@@ -737,6 +740,7 @@ func TestOutputMessageToContentBlocks(t *testing.T) {
 		item := responses.ResponseOutputMessage{
 			ID:     "m1",
 			Status: "completed",
+			Phase:  "commentary",
 			Content: []responses.ResponseOutputMessageContentUnion{
 				{Type: "output_text", Text: "hi", Annotations: []responses.ResponseOutputTextAnnotationUnion{}},
 				{Type: "refusal", Refusal: "no"},
@@ -749,6 +753,9 @@ func TestOutputMessageToContentBlocks(t *testing.T) {
 			id, ok := getItemID(b)
 			assert.True(t, ok)
 			assert.Equal(t, "m1", id)
+			phase, known := GetItemPhase(b)
+			assert.True(t, known)
+			assert.Equal(t, "commentary", phase)
 		}
 	})
 }
@@ -2073,4 +2080,50 @@ func TestPairImageGenerationToolCallItems(t *testing.T) {
 			assert.Error(t, err)
 		})
 	})
+}
+
+func TestResponsesGenerateMessagePhase(t *testing.T) {
+	for _, phase := range []string{"commentary", "final_answer", "", "future_phase"} {
+		t.Run("phase="+phase, func(t *testing.T) {
+			item := phaseTestMessage("msg-1", phase, "completed", []string{"checking"})
+			body, err := json.Marshal(phaseTestResponse([]any{item}, "completed"))
+			require.NoError(t, err)
+			m, requests := newPhaseTestModel(t, "application/json", string(body))
+			input := []*schema.AgenticMessage{schema.UserAgenticMessage("Check the configuration.")}
+
+			output, err := m.Generate(context.Background(), input)
+			require.NoError(t, err)
+			require.Len(t, output.ContentBlocks, 1)
+			got, ok := GetItemPhase(output.ContentBlocks[0])
+			assert.Equal(t, phase, got)
+			assert.Equal(t, phase != "", ok)
+			assert.Equal(t, "checking", output.ContentBlocks[0].AssistantGenText.Text)
+			<-requests
+
+			// JSON 保存后 Extra 中的命名类型会还原为 string，阶段仍应可读取和回传。
+			encoded, err := json.Marshal(output)
+			require.NoError(t, err)
+			var restored schema.AgenticMessage
+			require.NoError(t, json.Unmarshal(encoded, &restored))
+			got, ok = GetItemPhase(restored.ContentBlocks[0])
+			assert.Equal(t, phase, got)
+			assert.Equal(t, phase != "", ok)
+
+			_, err = m.Generate(context.Background(), []*schema.AgenticMessage{
+				input[0], &restored, schema.UserAgenticMessage("Continue."),
+			})
+			require.NoError(t, err)
+			request := <-requests
+			items, ok := request["input"].([]any)
+			require.True(t, ok)
+			require.Len(t, items, 3)
+			history, ok := items[1].(map[string]any)
+			require.True(t, ok)
+			if phase == "" {
+				assert.NotContains(t, history, "phase")
+			} else {
+				assert.Equal(t, phase, history["phase"])
+			}
+		})
+	}
 }
