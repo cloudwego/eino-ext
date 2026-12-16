@@ -586,6 +586,64 @@ func TestBuildMessageFromUserInputMultiContent(t *testing.T) {
 				},
 			},
 			{
+				name: "audio/mpeg maps to mp3",
+				inMsg: &schema.Message{
+					Role: schema.User,
+					UserInputMultiContent: []schema.MessageInputPart{
+						{
+							Type: schema.ChatMessagePartTypeAudioURL,
+							Audio: &schema.MessageInputAudio{
+								MessagePartCommon: schema.MessagePartCommon{
+									Base64Data: &base64Data,
+									MIMEType:   "audio/mpeg",
+								},
+							},
+						},
+					},
+				},
+				want: openai.ChatCompletionMessage{
+					Role: openai.ChatMessageRoleUser,
+					MultiContent: []openai.ChatMessagePart{
+						{
+							Type: openai.ChatMessagePartTypeInputAudio,
+							InputAudio: &openai.ChatMessageInputAudio{
+								Data:   base64Data,
+								Format: "mp3",
+							},
+						},
+					},
+				},
+			},
+			{
+				name: "audio/x-wav maps to wav",
+				inMsg: &schema.Message{
+					Role: schema.User,
+					UserInputMultiContent: []schema.MessageInputPart{
+						{
+							Type: schema.ChatMessagePartTypeAudioURL,
+							Audio: &schema.MessageInputAudio{
+								MessagePartCommon: schema.MessagePartCommon{
+									Base64Data: &base64Data,
+									MIMEType:   "audio/x-wav",
+								},
+							},
+						},
+					},
+				},
+				want: openai.ChatCompletionMessage{
+					Role: openai.ChatMessageRoleUser,
+					MultiContent: []openai.ChatMessagePart{
+						{
+							Type: openai.ChatMessagePartTypeInputAudio,
+							InputAudio: &openai.ChatMessageInputAudio{
+								Data:   base64Data,
+								Format: "wav",
+							},
+						},
+					},
+				},
+			},
+			{
 				name: "tool role success",
 				inMsg: &schema.Message{
 					Role: schema.Tool,
