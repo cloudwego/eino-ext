@@ -89,4 +89,5 @@ type ServiceTier string
 const (
 	ServiceTierAuto    ServiceTier = "auto"
 	ServiceTierDefault ServiceTier = "default"
+	ServiceTierFast    ServiceTier = "fast"
 )
