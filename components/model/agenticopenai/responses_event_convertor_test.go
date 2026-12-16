@@ -293,9 +293,12 @@ func TestItemDoneEventOutputMessageToContentBlockMissingProcessing(t *testing.T)
 		ID:     "mid",
 		Status: responses.ResponseOutputMessageStatusCompleted,
 	}
-	_, err := r.itemDoneEventOutputMessageToContentBlock(item)
+	key := makeAssistantMessageItemAddedEventCacheKey(item.ID, 0)
+	r.ItemAddedEventCache[key] = item
+	_, err := r.itemDoneEventOutputMessageToContentBlock(0, item)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "not found in processing queue")
+	assert.NotContains(t, r.ItemAddedEventCache, key)
 }
 
 func TestItemDoneEventOutputMessageToContentBlockSuccess(t *testing.T) {
@@ -306,7 +309,7 @@ func TestItemDoneEventOutputMessageToContentBlockSuccess(t *testing.T) {
 		ID:     "mid",
 		Status: responses.ResponseOutputMessageStatusCompleted,
 	}
-	blocks, err := r.itemDoneEventOutputMessageToContentBlock(item)
+	blocks, err := r.itemDoneEventOutputMessageToContentBlock(0, item)
 	assert.NoError(t, err)
 	assert.Equal(t, 2, len(blocks))
 
@@ -1353,44 +1356,118 @@ func TestItemAddedEventToContentBlockShell(t *testing.T) {
 	})
 }
 
+func TestItemAddedEventToContentBlockOutputMessageCaching(t *testing.T) {
+	for _, phase := range []string{"commentary", "final_answer", "", "future_phase"} {
+		t.Run("phase="+phase, func(t *testing.T) {
+			r := newStreamReceiver(&model.Options{})
+			// 同一 ItemID 和 OutputIndex 的不同类型缓存不能互相覆盖或清理。
+			mcpKey := makeMCPToolCallItemAddedEventCacheKey("msg-cache", 2)
+			mcpItem := responses.ResponseOutputItemMcpCall{ID: "msg-cache", ServerLabel: "server"}
+			r.ItemAddedEventCache[mcpKey] = mcpItem
+
+			encoded, err := json.Marshal(map[string]any{
+				"output_index": 2, "item": phaseTestMessage("msg-cache", phase, "in_progress", nil),
+			})
+			require.NoError(t, err)
+			var itemAdded responses.ResponseOutputItemAddedEvent
+			require.NoError(t, json.Unmarshal(encoded, &itemAdded))
+			blocks, err := r.itemAddedEventToContentBlock(itemAdded)
+			require.NoError(t, err)
+			require.Empty(t, blocks)
+			key := makeAssistantMessageItemAddedEventCacheKey("msg-cache", 2)
+			cached, ok := r.ItemAddedEventCache[key].(responses.ResponseOutputMessage)
+			require.True(t, ok)
+			assert.Equal(t, "msg-cache", cached.ID)
+			assert.Equal(t, "in_progress", string(cached.Status))
+			assert.Equal(t, phase, string(cached.Phase))
+
+			var partAdded responses.ResponseContentPartAddedEvent
+			require.NoError(t, json.Unmarshal([]byte(`{
+				"item_id":"msg-cache", "output_index":2, "content_index":0,
+				"part":{"type":"output_text", "text":"", "annotations":[]}
+			}`), &partAdded))
+			added, err := r.contentPartAddedEventToContentBlock(partAdded)
+			require.NoError(t, err)
+			delta := r.outputTextDeltaEventToContentBlock(responses.ResponseTextDeltaEvent{
+				ItemID: "msg-cache", OutputIndex: 2, ContentIndex: 0, Delta: "Checking.",
+			})
+			var partDone responses.ResponseContentPartDoneEvent
+			require.NoError(t, json.Unmarshal([]byte(`{
+				"item_id":"msg-cache", "output_index":2, "content_index":0,
+				"part":{"type":"output_text", "text":"Checking.", "annotations":[]}
+			}`), &partDone))
+			done, err := r.contentPartDoneEventToContentBlock(partDone)
+			require.NoError(t, err)
+			for _, block := range []*schema.ContentBlock{added, delta, done} {
+				got, known := GetItemPhase(block)
+				assert.Equal(t, phase, got)
+				assert.Equal(t, phase != "", known)
+			}
+			updates, err := r.itemDoneEventOutputMessageToContentBlock(2, responses.ResponseOutputMessage{
+				ID: "msg-cache", Status: responses.ResponseOutputMessageStatusCompleted,
+			})
+			require.NoError(t, err)
+			require.Len(t, updates, 1)
+			assert.Empty(t, updates[0].AssistantGenText.Text)
+			assert.NotContains(t, updates[0].Extra, itemPhaseKey)
+			assert.NotContains(t, r.ItemAddedEventCache, key)
+			assert.Equal(t, mcpItem, r.ItemAddedEventCache[mcpKey])
+			assert.NotContains(t, r.ProcessingAssistantGenTextBlockIndex, "msg-cache")
+		})
+	}
+}
+
 func TestResponsesStreamMessagePhase(t *testing.T) {
 	cases := []struct {
-		name      string
-		messages  []phaseTestStreamMessage
-		closePart bool
+		name       string
+		messages   []phaseTestStreamMessage
+		closePart  bool
+		doneStatus string
 	}{
 		{"known commentary with multiple parts", []phaseTestStreamMessage{
 			{"commentary", "commentary", []string{"I will inspect.", "Then query."}},
-		}, true},
+		}, true, "completed"},
 		{"final answer", []phaseTestStreamMessage{
 			{"final_answer", "final_answer", []string{"The configuration is correct."}},
-		}, true},
+		}, true, "completed"},
 		{"late phase", []phaseTestStreamMessage{
 			{"", "commentary", []string{"I will inspect."}},
-		}, true},
+		}, true, "completed"},
 		{"corrected phase", []phaseTestStreamMessage{
 			{"final_answer", "commentary", []string{"I will inspect."}},
-		}, true},
+		}, true, "completed"},
 		{"corrected phase with multiple parts", []phaseTestStreamMessage{
 			{"final_answer", "commentary", []string{"I will inspect.", "Then query."}},
-		}, true},
+		}, true, "completed"},
 		{"missing phase stays unknown", []phaseTestStreamMessage{
 			{"", "", []string{"I will inspect."}},
-		}, true},
+		}, true, "completed"},
 		{"missing done phase preserves added phase", []phaseTestStreamMessage{
 			{"commentary", "", []string{"I will inspect."}},
-		}, true},
+		}, true, "completed"},
 		{"separate messages retain separate phases", []phaseTestStreamMessage{
 			{"commentary", "commentary", []string{"I will inspect."}},
 			{"final_answer", "final_answer", []string{"The configuration is correct."}},
-		}, true},
+		}, true, "completed"},
 		{"item done closes an unfinished part", []phaseTestStreamMessage{
 			{"", "final_answer", []string{"The configuration is correct."}},
-		}, false},
+		}, false, "completed"},
+		{"incomplete without phase updates every part", []phaseTestStreamMessage{
+			{"", "", []string{"Partial answer.", "More partial text."}},
+		}, true, "incomplete"},
+		{"incomplete preserves initial phase", []phaseTestStreamMessage{
+			{"commentary", "", []string{"Partial answer."}},
+		}, true, "incomplete"},
+		{"missing status preserves completed while phase changes", []phaseTestStreamMessage{
+			{"final_answer", "commentary", []string{"I will inspect."}},
+		}, true, ""},
+		{"missing final metadata preserves existing values", []phaseTestStreamMessage{
+			{"commentary", "", []string{"I will inspect."}},
+		}, true, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			m, _ := newPhaseTestModel(t, "text/event-stream", phaseTestStream(t, tc.messages, tc.closePart))
+			m, _ := newPhaseTestModel(t, "text/event-stream", phaseTestStream(t, tc.messages, tc.closePart, tc.doneStatus))
 			stream, err := m.Stream(context.Background(), []*schema.AgenticMessage{
 				schema.UserAgenticMessage("Check the configuration."),
 			})
@@ -1460,6 +1537,13 @@ func TestResponsesStreamMessagePhase(t *testing.T) {
 				phase, known := GetItemPhase(block)
 				assert.Equal(t, expectedPhases[i], phase)
 				assert.Equal(t, expectedPhases[i] != "", known)
+				status, known := GetItemStatus(block)
+				assert.True(t, known)
+				expectedStatus := tc.doneStatus
+				if expectedStatus == "" {
+					expectedStatus = "completed"
+				}
+				assert.Equal(t, expectedStatus, status)
 				assert.Equal(t, expectedTexts[i], classicTexts[i])
 				phase, known = classicPhases[i]
 				assert.Equal(t, expectedPhases[i], phase)
@@ -1494,7 +1578,7 @@ func phaseTestResponse(items []any, status string) map[string]any {
 	}
 }
 
-func phaseTestStream(t *testing.T, messages []phaseTestStreamMessage, closePart bool) string {
+func phaseTestStream(t *testing.T, messages []phaseTestStreamMessage, closePart bool, doneStatus string) string {
 	t.Helper()
 	var body bytes.Buffer
 	sequence := 0
@@ -1528,11 +1612,15 @@ func phaseTestStream(t *testing.T, messages []phaseTestStreamMessage, closePart 
 				})
 			}
 		}
-		item := phaseTestMessage(id, message.donePhase, "completed", message.texts)
+		item := phaseTestMessage(id, message.donePhase, doneStatus, message.texts)
 		writeEvent("response.output_item.done", map[string]any{"output_index": index, "item": item})
 		items = append(items, item)
 	}
-	writeEvent("response.completed", map[string]any{"response": phaseTestResponse(items, "completed")})
+	responseStatus := "completed"
+	if doneStatus == "incomplete" {
+		responseStatus = "incomplete"
+	}
+	writeEvent("response."+responseStatus, map[string]any{"response": phaseTestResponse(items, responseStatus)})
 	return body.String()
 }
 
