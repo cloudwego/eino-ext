@@ -789,6 +789,7 @@ func assistantGenTextToInputItem(block *schema.ContentBlock) (item responses.Res
 
 	id, _ := getItemID(block)
 	status, _ := GetItemStatus(block)
+	phase, _ := GetItemPhase(block)
 
 	contentItem := responses.ResponseOutputMessageContentUnionParam{
 		OfOutputText: &responses.ResponseOutputTextParam{
@@ -801,6 +802,7 @@ func assistantGenTextToInputItem(block *schema.ContentBlock) (item responses.Res
 		OfOutputMessage: &responses.ResponseOutputMessageParam{
 			ID:      id,
 			Status:  responses.ResponseOutputMessageStatus(status),
+			Phase:   responses.ResponseOutputMessagePhase(phase),
 			Content: []responses.ResponseOutputMessageContentUnionParam{contentItem},
 		},
 	}
@@ -1638,6 +1640,7 @@ func outputMessageToContentBlocks(item responses.ResponseOutputMessage) (blocks 
 		if s := string(item.Status); s != "" {
 			setItemStatus(block, s)
 		}
+		setItemPhase(block, string(item.Phase))
 
 		blocks = append(blocks, block)
 	}
