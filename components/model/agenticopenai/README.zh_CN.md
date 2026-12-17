@@ -527,6 +527,10 @@ resp, err := modelB.Generate(ctx, input)
 
 `ResponsesModel` 支持工具调用，包括函数工具、MCP 工具和服务器工具。
 
+Responses 函数工具默认发送 `strict: false`，允许省略可选参数。请在执行工具前校验参数。
+如需为单个工具开启严格模式，可使用 `strictTool := agenticopenai.WithToolStrict(toolInfo, true)`，
+并将返回的副本传给 `model.WithTools`。输入 Schema 需事先满足 [OpenAI 严格模式的要求](https://developers.openai.com/api/docs/guides/function-calling/#strict-mode)。
+
 #### 函数工具示例
 
 ```go

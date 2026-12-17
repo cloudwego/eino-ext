@@ -530,6 +530,11 @@ resp, err := modelB.Generate(ctx, input)
 
 The `ResponsesModel` supports tool calling, including Function Tools, MCP Tools, and Server Tools.
 
+By default, Responses function tools send `strict: false` so optional parameters can be omitted.
+Validate arguments before executing the tool. To enable strict mode for an individual tool,
+use `strictTool := agenticopenai.WithToolStrict(toolInfo, true)` and pass the returned copy to
+`model.WithTools`. The input schema must already meet [OpenAI's strict mode requirements](https://developers.openai.com/api/docs/guides/function-calling/#strict-mode).
+
 #### Function Tool Example
 
 ```go

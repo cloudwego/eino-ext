@@ -18,6 +18,7 @@ package agenticopenai
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/openai/openai-go/v3/packages/ssestream"
 	"github.com/openai/openai-go/v3/responses"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNew(t *testing.T) {
@@ -308,3 +310,63 @@ func TestPopulateToolsWithDeferredTools(t *testing.T) {
 }
 
 func (d *modelTestMockDecoder) Err() error { return nil }
+
+func TestResponsesFunctionToolStrict(t *testing.T) {
+	const parameters = `{
+		"type":"object",
+		"properties":{"namespace":{"type":"string"},"fieldSelector":{"type":"string"}},
+		"required":["namespace"]
+	}`
+	var params jsonschema.Schema
+	require.NoError(t, json.Unmarshal([]byte(parameters), &params))
+	listPods := &schema.ToolInfo{Name: "list_pods", ParamsOneOf: schema.NewParamsOneOfByJSONSchema(&params)}
+
+	req := &responses.ResponseNewParams{}
+	err := (&ResponsesModel{}).populateTools(req, &model.Options{
+		Tools: []*schema.ToolInfo{listPods},
+	}, &options{})
+	require.NoError(t, err)
+	body, err := json.Marshal(req)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"tools":[{
+		"type":"function",
+		"name":"list_pods",
+		"strict":false,
+		"parameters":`+parameters+`
+	}]}`, string(body))
+}
+
+func TestResponsesDeferredToolStrict(t *testing.T) {
+	const parameters = `{"type":"object","properties":{},"additionalProperties":false}`
+	var params jsonschema.Schema
+	require.NoError(t, json.Unmarshal([]byte(parameters), &params))
+	tool := &schema.ToolInfo{
+		Name:        "ping",
+		ParamsOneOf: schema.NewParamsOneOfByJSONSchema(&params),
+		Extra:       map[string]any{"key": "value"},
+	}
+	strict := WithToolStrict(tool, true)
+	assert.Equal(t, map[string]any{"key": "value"}, tool.Extra)
+	assert.Equal(t, "value", strict.Extra["key"])
+
+	tools, err := toDeferredFunctionTools([]*schema.ToolInfo{strict, WithToolStrict(strict, false)})
+	require.NoError(t, err)
+	require.Len(t, tools, 2)
+	for i, want := range []bool{true, false} {
+		require.True(t, tools[i].OfFunction.Strict.Valid())
+		assert.Equal(t, want, tools[i].OfFunction.Strict.Value)
+	}
+
+	// Tool search results can be sent back as input in the next request.
+	body, err := json.Marshal(tools)
+	require.NoError(t, err)
+	var results []responses.ToolUnion
+	require.NoError(t, json.Unmarshal(body, &results))
+	infos, err := fromFunctionTools(results)
+	require.NoError(t, err)
+	replayed, err := toDeferredFunctionTools(infos)
+	require.NoError(t, err)
+	got, err := json.Marshal(replayed)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(body), string(got))
+}
