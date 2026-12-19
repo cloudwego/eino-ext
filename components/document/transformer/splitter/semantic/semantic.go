@@ -125,8 +125,8 @@ func (s *splitter) splitText(ctx context.Context, text string, separators []stri
 		sentencesLength[i] = s.lenFunc(texts[i])
 	}
 
-	if len(texts) == 1 {
-		return texts, nil
+	if len(texts) <= 1 {
+		return []string{text}, nil
 	}
 
 	// combine
@@ -201,7 +201,12 @@ func dot(x, y []float64) float64 {
 func splitTexts(texts []string, sep string) []string {
 	var ret []string
 	for i := range texts {
-		ret = append(ret, strings.SplitAfter(texts[i], sep)...)
+		for _, piece := range strings.SplitAfter(texts[i], sep) {
+			// SplitAfter leaves an empty piece after a trailing separator, which embedding APIs reject
+			if piece != "" {
+				ret = append(ret, piece)
+			}
+		}
 	}
 	return ret
 }
