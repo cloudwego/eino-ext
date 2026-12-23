@@ -388,7 +388,7 @@ func TestGenRequestAndOptions(t *testing.T) {
 		},
 	}
 
-	req, reqOpts, err := m.genParamsAndOptions([]*schema.AgenticMessage{
+	req, reqOpts, err := m.genParamsAndOptions(context.Background(), []*schema.AgenticMessage{
 		schema.SystemAgenticMessage("system prompt"),
 		schema.UserAgenticMessage("hello"),
 	}, options, specOptions)
