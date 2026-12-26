@@ -488,10 +488,18 @@ func toEinoMessage(resp api.ChatResponse) *schema.Message {
 }
 
 func parseJSONToObject(jsonStr string) (map[string]any, error) {
-	result := make(map[string]interface{})
+	dec := json.NewDecoder(strings.NewReader(jsonStr))
+	dec.UseNumber()
 
-	err := json.Unmarshal([]byte(jsonStr), &result)
-	return result, err
+	var result map[string]any
+	if err := dec.Decode(&result); err != nil {
+		return nil, err
+	}
+	// Decode reads one value. Keep rejecting trailing data as json.Unmarshal did.
+	if strings.TrimLeft(jsonStr[dec.InputOffset():], " \t\r\n") != "" {
+		return nil, errors.New("unexpected trailing data after tool arguments")
+	}
+	return result, nil
 }
 
 func schemaToToolProperty(s *jsonschema.Schema) api.ToolProperty {
