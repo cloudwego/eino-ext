@@ -199,3 +199,46 @@ func TestEmbedder_EmbedStrings(t *testing.T) {
 		me.AssertExpectations(t)
 	})
 }
+
+func TestEmbedderRejectsMismatchedResponseCount(t *testing.T) {
+	ctx := context.Background()
+	texts := []string{"hit", "first miss", "second miss"}
+	generator := NewSimpleGenerator()
+
+	for _, tc := range []struct {
+		name       string
+		embeddings [][]float64
+	}{
+		{name: "too few", embeddings: [][]float64{{1}}},
+		{name: "too many", embeddings: [][]float64{{1}, {2}, {3}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mc := new(mockCacher)
+			me := new(mockEmbedder)
+			e, err := NewEmbedder(me, WithCacher(mc), WithGenerator(generator))
+			require.NoError(t, err)
+
+			mc.On("Get", mock.Anything, generator.Generate(ctx, texts[0], GeneratorOption{})).
+				Return([]float64{0}, true, nil)
+			for _, text := range texts[1:] {
+				mc.On("Get", mock.Anything, generator.Generate(ctx, text, GeneratorOption{})).
+					Return(nil, false, nil)
+			}
+			me.On("EmbedStrings", mock.Anything, texts[1:], mock.Anything).
+				Return(tc.embeddings, nil)
+			// Observe any writes rather than making the mock itself fail if one occurs.
+			mc.On("Set", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+				Return(nil).Maybe()
+
+			var result [][]float64
+			require.NotPanics(t, func() {
+				result, err = e.EmbedStrings(ctx, texts)
+			})
+			require.ErrorContains(t, err, "embedding count")
+			assert.Nil(t, result)
+			mc.AssertNotCalled(t, "Set", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+			mc.AssertExpectations(t)
+			me.AssertExpectations(t)
+		})
+	}
+}
