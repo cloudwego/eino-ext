@@ -18,7 +18,10 @@ package wikipedia
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/bytedance/sonic"
@@ -65,6 +68,56 @@ func TestWikipedia_Search(t *testing.T) {
 			toolRes, err := tool.InvokableRun(ctx, m)
 			assert.Equal(t, tt.err, err)
 			assert.NotNil(t, toolRes)
+		})
+	}
+}
+
+func TestWikipediaSearchDocMaxChars(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		extract string
+		limit   int
+		want    string
+	}{
+		{name: "ascii", extract: "abcde", limit: 3, want: "abc"},
+		{name: "multibyte", extract: "中文研究", limit: 2, want: "中文"},
+		{name: "mixed", extract: "A中🙂文", limit: 3, want: "A中🙂"},
+		{name: "under limit", extract: "中文", limit: 3, want: "中文"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.URL.Query().Get("list") == "search":
+					fmt.Fprint(w, `{"query":{"search":[{"title":"Example","pageid":1}]}}`)
+				case r.URL.Query().Get("titles") == "Example":
+					data, _ := json.Marshal(tc.extract)
+					fmt.Fprintf(w, `{"query":{"pages":{"1":{"pageid":1,"title":"Example","extract":%s}}}}`, data)
+				default:
+					http.Error(w, "unexpected request", http.StatusBadRequest)
+				}
+			}))
+			defer server.Close()
+
+			ctx := context.Background()
+			tool, err := NewTool(ctx, &Config{BaseURL: server.URL, DocMaxChars: tc.limit})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := tool.InvokableRun(ctx, `{"query":"Example"}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result SearchResponse
+			if err := json.Unmarshal([]byte(raw), &result); err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Results) != 1 {
+				t.Fatalf("expected one result, got %d", len(result.Results))
+			}
+			if got := result.Results[0].Extract; got != tc.want {
+				t.Errorf("extract = %q; want %q", got, tc.want)
+			}
 		})
 	}
 }

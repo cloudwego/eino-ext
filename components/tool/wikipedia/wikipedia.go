@@ -153,11 +153,16 @@ func (w *wikipedia) Search(ctx context.Context, query SearchRequest) (*SearchRes
 		if err != nil {
 			return nil, err
 		}
-		extract := ""
-		if len(pr.Content) > w.conf.DocMaxChars {
-			extract = pr.Content[:w.conf.DocMaxChars]
-		} else {
-			extract = pr.Content
+		extract := pr.Content
+		// range yields byte offsets at rune boundaries. Keep at most DocMaxChars
+		// Unicode code points without splitting a UTF-8 character.
+		count := 0
+		for i := range extract {
+			if count == w.conf.DocMaxChars {
+				extract = extract[:i]
+				break
+			}
+			count++
 		}
 		res = append(res, &Result{
 			Title:   pr.Title,
