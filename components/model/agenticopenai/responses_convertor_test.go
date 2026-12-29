@@ -232,7 +232,7 @@ func TestToAssistantRoleInputItems(t *testing.T) {
 			OpenAIExtension: &openaischema.ResponseMetaExtension{},
 		}
 
-		items, err := toAssistantRoleInputItems(msg)
+		items, err := toAssistantRoleInputItems(msg, nil)
 		assert.NoError(t, err)
 		assert.Len(t, items, 5)
 
@@ -339,7 +339,7 @@ func TestToUserRoleInputItems(t *testing.T) {
 				}}),
 				schema.NewContentBlock(&schema.MCPToolApprovalResponse{ApprovalRequestID: "a", Approve: true, Reason: "ok"}),
 			}}
-			items, err := toUserRoleInputItems(msg)
+			items, err := toUserRoleInputItems(msg, nil)
 			assert.NoError(t, err)
 			assert.Len(t, items, 3)
 		})
@@ -348,7 +348,7 @@ func TestToUserRoleInputItems(t *testing.T) {
 			msg := &schema.AgenticMessage{ContentBlocks: []*schema.ContentBlock{
 				schema.NewContentBlock(&schema.Reasoning{}),
 			}}
-			_, err := toUserRoleInputItems(msg)
+			_, err := toUserRoleInputItems(msg, nil)
 			assert.Error(t, err)
 		})
 	})
@@ -589,7 +589,7 @@ func TestServerToolResultToInputItem(t *testing.T) {
 		})
 		setItemID(block, "ws1")
 		setItemStatus(block, "completed")
-		item, err := serverToolResultToInputItem(block)
+		item, err := serverToolResultToInputItem(block, nil)
 		assert.NoError(t, err)
 		assert.NotNil(t, item.OfWebSearchCall)
 		assert.Len(t, item.OfWebSearchCall.Action.OfSearch.Sources, 1)
@@ -929,7 +929,7 @@ func TestToolSearchToolResultToInputItem(t *testing.T) {
 					},
 				},
 			}
-			item, err := toolSearchToolResultBlockToInputItem(block)
+			item, err := toolSearchToolResultBlockToInputItem(block, nil)
 			assert.NoError(t, err)
 			assert.NotNil(t, item.OfToolSearchOutput)
 			assert.True(t, item.OfToolSearchOutput.CallID.Valid())
@@ -944,7 +944,7 @@ func TestToolSearchToolResultToInputItem(t *testing.T) {
 				CallID: "call1",
 				Result: nil,
 			}
-			_, err := toolSearchToolResultBlockToInputItem(block)
+			_, err := toolSearchToolResultBlockToInputItem(block, nil)
 			assert.Error(t, err)
 			assert.Contains(t, err.Error(), "tool search result should not be nil")
 		})
@@ -964,7 +964,7 @@ func TestToolSearchInUserRoleInputItems(t *testing.T) {
 				},
 			}),
 		}}
-		items, err := toUserRoleInputItems(msg)
+		items, err := toUserRoleInputItems(msg, nil)
 		assert.NoError(t, err)
 		assert.Len(t, items, 2)
 		assert.NotNil(t, items[0].OfMessage)
@@ -979,7 +979,7 @@ func TestGetToolSearchResultActionParam(t *testing.T) {
 				{Name: "tool1", Desc: "desc1", ParamsOneOf: schema.NewParamsOneOfByJSONSchema(&jsonschema.Schema{Type: "object"})},
 			},
 		}
-		result, err := getToolSearchResultActionParam(ts)
+		result, err := getToolSearchResultActionParam(ts, nil)
 		assert.NoError(t, err)
 		assert.NotNil(t, result)
 		assert.Equal(t, responses.ResponseToolSearchOutputItemParamExecution("server"), result.Execution)
@@ -1000,7 +1000,7 @@ func TestServerToolResultToInputItemWithToolSearch(t *testing.T) {
 		})
 		setItemID(block, "ts1")
 		setItemStatus(block, "completed")
-		item, err := serverToolResultToInputItem(block)
+		item, err := serverToolResultToInputItem(block, nil)
 		assert.NoError(t, err)
 		assert.NotNil(t, item.OfToolSearchOutput)
 		assert.True(t, item.OfToolSearchOutput.CallID.Valid())
@@ -1287,7 +1287,7 @@ func TestServerToolResultToInputItemFileSearch(t *testing.T) {
 		setItemID(block, "fs1")
 		setItemStatus(block, "completed")
 
-		item, err := serverToolResultToInputItem(block)
+		item, err := serverToolResultToInputItem(block, nil)
 		assert.NoError(t, err)
 		assert.NotNil(t, item.OfFileSearchCall)
 		assert.Equal(t, "fs1", item.OfFileSearchCall.ID)
@@ -1870,7 +1870,7 @@ func TestServerToolResultToInputItem_CodeInterpreter(t *testing.T) {
 		})
 		setItemID(block, "ci1")
 		setItemStatus(block, "completed")
-		item, err := serverToolResultToInputItem(block)
+		item, err := serverToolResultToInputItem(block, nil)
 		assert.NoError(t, err)
 		assert.NotNil(t, item.OfCodeInterpreterCall)
 		assert.Equal(t, "ci1", item.OfCodeInterpreterCall.ID)
@@ -1887,7 +1887,7 @@ func TestServerToolResultToInputItem_ImageGeneration(t *testing.T) {
 			}},
 		})
 		setItemID(block, "ig1")
-		item, err := serverToolResultToInputItem(block)
+		item, err := serverToolResultToInputItem(block, nil)
 		assert.NoError(t, err)
 		assert.NotNil(t, item.OfImageGenerationCall)
 		assert.True(t, item.OfImageGenerationCall.Result.Valid())
@@ -1907,7 +1907,7 @@ func TestServerToolResultToInputItem_Shell(t *testing.T) {
 			}},
 		})
 		setItemID(block, "sh1")
-		item, err := serverToolResultToInputItem(block)
+		item, err := serverToolResultToInputItem(block, nil)
 		assert.NoError(t, err)
 		assert.NotNil(t, item.OfShellCallOutput)
 		assert.Equal(t, "call_sh", item.OfShellCallOutput.CallID)
@@ -1922,7 +1922,7 @@ func TestServerToolResultToInputItem_Nil(t *testing.T) {
 			Name:    string(ServerToolNameCodeInterpreter),
 			Content: &ServerToolResult{},
 		})
-		_, err := serverToolResultToInputItem(block)
+		_, err := serverToolResultToInputItem(block, nil)
 		assert.Error(t, err)
 	})
 }
