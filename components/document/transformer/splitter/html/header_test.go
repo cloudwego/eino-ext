@@ -165,3 +165,64 @@ func TestHTMLHeaderSplitter(t *testing.T) {
 		})
 	}
 }
+
+func TestInlineWordSeparators(t *testing.T) {
+	ctx := context.Background()
+	splitter, err := NewHeaderSplitter(ctx, &HeaderConfig{
+		Headers: map[string]string{"h1": "Title"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name    string
+		input   string
+		title   string
+		content string
+	}{
+		{
+			name:    "space between inline elements",
+			input:   `<h1><span>Release</span> <em>notes</em></h1><p><span>model</span> <strong>output</strong></p>`,
+			title:   "Release notes",
+			content: "model output",
+		},
+		{
+			name:    "space inside an inline element",
+			input:   `<h1><span>Release</span><em> </em><span>notes</span></h1><p><span>model</span><strong> </strong><span>output</span></p>`,
+			title:   "Release notes",
+			content: "model output",
+		},
+		{
+			name:    "no space between inline elements",
+			input:   `<h1><span>re</span><b>cord</b></h1><p><span>re</span><b>cord</b></p>`,
+			title:   "record",
+			content: "record",
+		},
+		{
+			name: "block indentation",
+			input: `<h1> <span>Release notes</span> </h1>
+				<p><span>model</span></p>
+				<p><strong>output</strong></p>`,
+			title:   "Release notes",
+			content: "modeloutput",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			chunks, err := splitter.Transform(ctx, []*schema.Document{{Content: tt.input}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(chunks) != 1 {
+				t.Fatalf("got %d chunks, want 1", len(chunks))
+			}
+			if got := chunks[0].Content; got != tt.content {
+				t.Errorf("Content = %q, want %q", got, tt.content)
+			}
+			if got := chunks[0].MetaData["Title"]; got != tt.title {
+				t.Errorf("Title = %q, want %q", got, tt.title)
+			}
+		})
+	}
+}

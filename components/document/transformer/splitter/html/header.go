@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 
 	"github.com/cloudwego/eino/components/document"
 	"github.com/cloudwego/eino/schema"
@@ -131,7 +132,7 @@ type metaRecord struct {
 func (h *headerSplitter) splitText(ctx context.Context, text string) ([]splitResult, error) {
 	var recordedMetaList []metaRecord
 	recordedMetaMap := make(map[string]string)
-	currentText := &strings.Builder{}
+	currentText := &inlineTextBuilder{}
 	var ret []splitResult
 
 	tree, err := html.Parse(strings.NewReader(text))
@@ -152,7 +153,7 @@ func (h *headerSplitter) splitText(ctx context.Context, text string) ([]splitRes
 	return ret, nil
 }
 
-func (h *headerSplitter) dfs(node *html.Node, recordedMetaList []metaRecord, recordedMetaMap map[string]string, currentText *strings.Builder, ret *[]splitResult) error {
+func (h *headerSplitter) dfs(node *html.Node, recordedMetaList []metaRecord, recordedMetaMap map[string]string, currentText *inlineTextBuilder, ret *[]splitResult) error {
 	hasHeader := false
 	for ; node != nil; node = node.NextSibling {
 		if _, ok := h.headers[node.Data]; ok && node.Type == html.ElementNode {
@@ -179,14 +180,10 @@ func (h *headerSplitter) dfs(node *html.Node, recordedMetaList []metaRecord, rec
 				}
 			}
 
-			data, err := extractText(node)
-			if err != nil {
-				return err
-			}
 			record := metaRecord{
 				name:  h.headers[node.Data],
 				level: newLevel,
-				data:  data,
+				data:  extractText(node),
 			}
 			recordedMetaList = append(recordedMetaList, record)
 			if recordedMetaMap == nil {
@@ -195,13 +192,13 @@ func (h *headerSplitter) dfs(node *html.Node, recordedMetaList []metaRecord, rec
 			recordedMetaMap[record.name] = record.data
 			continue
 		}
-		if node.Type == html.TextNode && len(strings.TrimSpace(node.Data)) != 0 {
-			currentText.WriteString(node.Data)
-		}
-
+		boundary := currentText.enterNode(node)
 		err := h.dfs(node.FirstChild, deepCopySlice(recordedMetaList), deepCopyMap(recordedMetaMap), currentText, ret)
 		if err != nil {
 			return err
+		}
+		if boundary {
+			currentText.breakInline()
 		}
 	}
 	if hasHeader && currentText.Len() > 0 {
@@ -214,37 +211,72 @@ func (h *headerSplitter) dfs(node *html.Node, recordedMetaList []metaRecord, rec
 	return nil
 }
 
-func extractText(node *html.Node) (string, error) {
-	sb := strings.Builder{}
-
-	if node == nil {
-		return sb.String(), nil
+func extractText(node *html.Node) string {
+	var text inlineTextBuilder
+	if node != nil {
+		text.collect(node.FirstChild)
 	}
-	ll := map[*html.Node]bool{}
-	orig := node
-	node = node.FirstChild
-	for node != nil {
-		if node == orig {
-			break
-		}
-		if _, ok := ll[node]; !ok {
-			if node.Type == html.TextNode && len(strings.TrimSpace(node.Data)) != 0 {
-				sb.WriteString(node.Data)
-			}
-			ll[node] = true
+	return text.String()
+}
 
-			if node.FirstChild != nil {
-				node = node.FirstChild
-				continue
-			}
+type inlineTextBuilder struct {
+	strings.Builder
+	space   strings.Builder
+	hasText bool
+}
+
+func (b *inlineTextBuilder) collect(node *html.Node) {
+	for ; node != nil; node = node.NextSibling {
+		boundary := b.enterNode(node)
+		b.collect(node.FirstChild)
+		if boundary {
+			b.breakInline()
 		}
-		if node.NextSibling != nil {
-			node = node.NextSibling
-			continue
-		}
-		node = node.Parent
 	}
-	return sb.String(), nil
+}
+
+// enterNode reports whether leaving this node also breaks the inline flow.
+func (b *inlineTextBuilder) enterNode(node *html.Node) bool {
+	switch node.Type {
+	case html.TextNode:
+		// Keep whitespace-only nodes only when text follows in the same inline flow.
+		if strings.TrimSpace(node.Data) == "" {
+			if b.hasText {
+				b.space.WriteString(node.Data)
+			}
+			return false
+		}
+		b.WriteString(b.space.String())
+		b.space.Reset()
+		b.WriteString(node.Data)
+		b.hasText = true
+	case html.ElementNode:
+		// Block elements and hard breaks end an inline flow on both sides.
+		switch node.DataAtom {
+		case atom.Address, atom.Article, atom.Aside, atom.Blockquote, atom.Body, atom.Br,
+			atom.Caption, atom.Center, atom.Dd, atom.Details, atom.Dialog, atom.Dir, atom.Div, atom.Dl, atom.Dt,
+			atom.Fieldset, atom.Figcaption, atom.Figure, atom.Footer, atom.Form,
+			atom.H1, atom.H2, atom.H3, atom.H4, atom.H5, atom.H6, atom.Head, atom.Header,
+			atom.Hgroup, atom.Hr, atom.Html, atom.Legend, atom.Li, atom.Listing, atom.Main,
+			atom.Menu, atom.Nav, atom.Noscript, atom.Ol, atom.Optgroup, atom.Option,
+			atom.P, atom.Plaintext, atom.Pre, atom.Script, atom.Search, atom.Section, atom.Style,
+			atom.Summary, atom.Table, atom.Tbody, atom.Td, atom.Template, atom.Tfoot, atom.Th,
+			atom.Thead, atom.Tr, atom.Ul, atom.Xmp:
+			b.breakInline()
+			return true
+		}
+	}
+	return false
+}
+
+func (b *inlineTextBuilder) breakInline() {
+	b.space.Reset()
+	b.hasText = false
+}
+
+func (b *inlineTextBuilder) Reset() {
+	b.Builder.Reset()
+	b.breakInline()
 }
 
 func deepCopySlice(s []metaRecord) []metaRecord {
