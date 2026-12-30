@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -27,6 +28,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/bytedance/mockey"
 	"github.com/cloudwego/eino/components/document"
+	"github.com/cloudwego/eino/components/document/parser"
 	"github.com/cloudwego/eino/schema"
 	"github.com/stretchr/testify/assert"
 )
@@ -138,5 +140,19 @@ func TestLoader_Load(t *testing.T) {
 		assert.Len(t, result, 1)
 		assert.Equal(t, "hello world!", result[0].Content)
 		assert.Equal(t, "key.txt", result[0].ID)
+	})
+}
+
+func TestLoadMultipleDocuments(t *testing.T) {
+	mockey.PatchConvey("use distinct IDs for documents from one object", t, func() {
+		mockey.Mock((*s3.Client).GetObject).Return(&s3.GetObjectOutput{
+			Body: io.NopCloser(strings.NewReader("two pages")),
+		}, nil).Build()
+		mockey.Mock((*parser.TextParser).Parse).Return([]*schema.Document{{}, {}}, nil).Build()
+		l := &loader{client: &s3.Client{}, parser: &parser.TextParser{}, useObjectKeyAsID: true}
+		docs, err := l.Load(context.Background(), document.Source{URI: "s3://bucket/pages.txt"})
+		assert.NoError(t, err)
+		assert.Equal(t, "pages.txt_0", docs[0].ID)
+		assert.Equal(t, "pages.txt_1", docs[1].ID)
 	})
 }
