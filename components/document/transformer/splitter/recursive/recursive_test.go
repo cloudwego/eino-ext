@@ -42,6 +42,15 @@ func TestRecursiveSplitter(t *testing.T) {
 		wantErr    bool
 	}{
 		{
+			name: "overlap and next split fit only without their separator",
+			args: args{
+				ctx:    ctx,
+				config: &Config{ChunkSize: 5, OverlapSize: 2, Separators: []string{"|"}},
+				input:  []*schema.Document{{Content: "aa|bb|ccc"}},
+			},
+			wantOutput: []*schema.Document{{Content: "aa|bb"}, {Content: "ccc"}},
+		},
+		{
 			name: "none",
 			args: args{
 				ctx: ctx,
