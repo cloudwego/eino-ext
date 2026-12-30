@@ -209,8 +209,8 @@ var mimeType2AudioFormat = map[string]string{
 	"audio/vnd.wave": "wav",
 	"audio/wave":     "wav",
 	"audio/x-pn-wav": "wav",
-	"audio/mpeg":     "wav",
-	"audio/x-wav":    "mp3",
+	"audio/x-wav":    "wav",
+	"audio/mpeg":     "mp3",
 	"audio/mpeg3":    "mp3",
 	"audio/x-mpeg-3": "mp3",
 }
