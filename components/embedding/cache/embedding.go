@@ -19,6 +19,7 @@ package cache
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/cloudwego/eino/components/embedding"
@@ -124,6 +125,10 @@ func (e *Embedder) EmbedStrings(ctx context.Context, texts []string, opts ...emb
 		uncachedEmbeddings, err := e.embedder.EmbedStrings(ctx, uncachedTexts, opts...)
 		if err != nil {
 			return nil, err
+		}
+
+		if len(uncachedEmbeddings) != len(uncachedTexts) {
+			return nil, fmt.Errorf("embedding/cache: unexpected embedding count: got %d, want %d", len(uncachedEmbeddings), len(uncachedTexts))
 		}
 
 		// Cache the uncachedEmbeddings
