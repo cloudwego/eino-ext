@@ -82,6 +82,10 @@ func GetTools(ctx context.Context, conf *Config) ([]tool.BaseTool, error) {
 		if err != nil {
 			return nil, fmt.Errorf("conv mcp tool input schema fail(marshal): %w, tool name: %s", err, t.Name)
 		}
+		marshaledInputSchema, err = ensureObjectSchemaProperties(marshaledInputSchema)
+		if err != nil {
+			return nil, fmt.Errorf("conv mcp tool input schema fail(normalize): %w, tool name: %s", err, t.Name)
+		}
 		inputSchema := &jsonschema.Schema{}
 		err = sonic.Unmarshal(marshaledInputSchema, inputSchema)
 		if err != nil {
@@ -102,6 +106,27 @@ func GetTools(ctx context.Context, conf *Config) ([]tool.BaseTool, error) {
 	}
 
 	return ret, nil
+}
+
+func ensureObjectSchemaProperties(marshaledInputSchema []byte) ([]byte, error) {
+	var inputSchema map[string]json.RawMessage
+	if err := sonic.Unmarshal(marshaledInputSchema, &inputSchema); err != nil {
+		return nil, err
+	}
+
+	var schemaType string
+	if err := sonic.Unmarshal(inputSchema["type"], &schemaType); err != nil || schemaType != string(schema.Object) {
+		return marshaledInputSchema, nil
+	}
+	if properties, exists := inputSchema["properties"]; exists {
+		var value interface{}
+		if err := sonic.Unmarshal(properties, &value); err == nil && value != nil {
+			return marshaledInputSchema, nil
+		}
+	}
+
+	inputSchema["properties"] = json.RawMessage(`{}`)
+	return sonic.Marshal(inputSchema)
 }
 
 type toolHelper struct {
