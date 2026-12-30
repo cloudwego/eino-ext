@@ -90,6 +90,21 @@ func main() {
 }
 ```
 
+## Additional response fields
+
+Use `WithResponseExtraFields` with `Generate` or `Stream` to preserve unknown top-level fields returned by custom Messages API endpoints. Without this option, no extra response fields are preserved. Passing no keys preserves all extra fields; passing keys preserves only those fields.
+
+```go
+msg, err := am.Generate(ctx, input, agenticclaude.WithResponseExtraFields("trace_id", "metadata"))
+if err != nil {
+    return err
+}
+fields := agenticclaude.GetResponseExtraFields(msg)
+// Each value is the original JSON text, including quotes for string values.
+```
+
+For streaming, the option reads extra fields from events that produce message chunks. When chunks are combined with `schema.ConcatAgenticMessages`, the last value for each key is retained. Fields remain readable after a JSON round trip.
+
 ## Configuration
 
 The `AgenticModel` can be configured using the `agenticclaude.Config` struct:

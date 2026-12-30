@@ -319,7 +319,7 @@ func (m *Model) Generate(ctx context.Context, input []*schema.AgenticMessage, op
 		return nil, err
 	}
 
-	msgParams, reqOpts, err := m.genParamsAndOptions(input, options, specOptions)
+	msgParams, reqOpts, err := m.genParamsAndOptions(ctx, input, options, specOptions)
 	if err != nil {
 		return nil, fmt.Errorf("generate request failed: %w", err)
 	}
@@ -346,6 +346,7 @@ func (m *Model) Generate(ctx context.Context, input []*schema.AgenticMessage, op
 	if err != nil {
 		return nil, fmt.Errorf("convert response to agentic message failed: %w", err)
 	}
+	outMsg = extractResponseExtraFields(outMsg, resp.JSON.ExtraFields, specOptions.responseExtraFieldKeys)
 
 	callbacks.OnEnd(ctx, &model.AgenticCallbackOutput{
 		Message:    outMsg,
@@ -364,7 +365,7 @@ func (m *Model) Stream(ctx context.Context, input []*schema.AgenticMessage, opts
 		return nil, err
 	}
 
-	msgParams, reqOpts, err := m.genParamsAndOptions(input, options, specOptions)
+	msgParams, reqOpts, err := m.genParamsAndOptions(ctx, input, options, specOptions)
 	if err != nil {
 		return nil, fmt.Errorf("generate request failed: %w", err)
 	}
@@ -398,6 +399,7 @@ func (m *Model) Stream(ctx context.Context, input []*schema.AgenticMessage, opts
 		}()
 
 		converter := newStreamConverter()
+		converter.responseExtraFieldKeys = specOptions.responseExtraFieldKeys
 		for stream.Next() {
 			chunk, chunkErr := converter.toMessageStreamingChunk(stream.Current())
 			if chunkErr != nil {
@@ -443,8 +445,8 @@ func (m *Model) IsCallbacksEnabled() bool {
 	return true
 }
 
-func (m *Model) genParamsAndOptions(input []*schema.AgenticMessage, options *model.Options,
-	specOptions *claudeOptions) (msgParams anthropic.MessageNewParams, reqOpts []option.RequestOption, err error) {
+func (m *Model) genParamsAndOptions(ctx context.Context, input []*schema.AgenticMessage,
+	options *model.Options, specOptions *claudeOptions) (msgParams anthropic.MessageNewParams, reqOpts []option.RequestOption, err error) {
 
 	if options.Model != nil {
 		msgParams.Model = *options.Model
@@ -483,6 +485,13 @@ func (m *Model) genParamsAndOptions(input []*schema.AgenticMessage, options *mod
 
 	if m.cacheControl != nil {
 		msgParams.CacheControl = *m.cacheControl
+	}
+
+	if specOptions.requestParamsModifier != nil {
+		msgParams, err = specOptions.requestParamsModifier(ctx, input, msgParams)
+		if err != nil {
+			return msgParams, nil, fmt.Errorf("modify request params: %w", err)
+		}
 	}
 
 	reqOpts = appendCustomHeaders(reqOpts, specOptions.serverTools, specOptions.customHeaders)
@@ -879,8 +888,7 @@ func toModelTokenUsage(meta *schema.AgenticResponseMeta) *model.TokenUsage {
 	return &model.TokenUsage{
 		PromptTokens: usage.PromptTokens,
 		PromptTokenDetails: model.PromptTokenDetails{
-			CachedTokens:     usage.PromptTokenDetails.CachedTokens,
-			CacheWriteTokens: usage.PromptTokenDetails.CacheWriteTokens,
+			CachedTokens: usage.PromptTokenDetails.CachedTokens,
 		},
 		CompletionTokens: usage.CompletionTokens,
 		CompletionTokensDetails: model.CompletionTokensDetails{

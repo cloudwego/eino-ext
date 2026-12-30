@@ -17,16 +17,30 @@
 package agenticclaude
 
 import (
+	"context"
 	"time"
 
+	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/schema"
 )
 
+// RequestParamsModifier returns the Anthropic request parameters to send.
+// Treat messages as read-only. Leading system messages move to params.System,
+// and adjacent tool results or system messages may be merged, so messages
+// and params.Messages do not necessarily have matching indexes.
+// The params value is a shallow copy. Copy any slices, maps, or pointers shared with
+// the input or model configuration before modifying their contents.
+type RequestParamsModifier func(ctx context.Context, messages []*schema.AgenticMessage,
+	params anthropic.MessageNewParams) (anthropic.MessageNewParams, error)
+
 type claudeOptions struct {
-	serverTools    []*ServerToolConfig
-	customHeaders  map[string]string
-	extraFields    map[string]any
-	requestTimeout time.Duration
+	requestParamsModifier  RequestParamsModifier
+	serverTools            []*ServerToolConfig
+	customHeaders          map[string]string
+	extraFields            map[string]any
+	responseExtraFieldKeys map[string]struct{}
+	requestTimeout         time.Duration
 }
 
 // WithServerTools specifies server-side tools available to the model.
@@ -67,10 +81,33 @@ func WithExtraFields(fields map[string]any) model.Option {
 	})
 }
 
+// WithRequestParamsModifier applies modifier once per Generate or Stream call
+// after request parameters are built and before serialization. An error stops
+// the call before the request is sent. WithExtraFields is applied afterward
+// and can override fields in the returned parameters.
+func WithRequestParamsModifier(modifier RequestParamsModifier) model.Option {
+	return model.WrapImplSpecificOptFn(func(o *claudeOptions) {
+		o.requestParamsModifier = modifier
+	})
+}
+
 // WithRequestTimeout sets the timeout for each API request.
 // This overrides the RequestTimeout set in Config for a single call.
 func WithRequestTimeout(d time.Duration) model.Option {
 	return model.WrapImplSpecificOptFn(func(o *claudeOptions) {
 		o.requestTimeout = d
+	})
+}
+
+// WithResponseExtraFields preserves response extra fields with the given
+// top-level keys for this call. Passing no keys preserves all extra fields.
+// Without this option, no response extra fields are preserved.
+func WithResponseExtraFields(keys ...string) model.Option {
+	fieldKeys := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		fieldKeys[key] = struct{}{}
+	}
+	return model.WrapImplSpecificOptFn(func(o *claudeOptions) {
+		o.responseExtraFieldKeys = fieldKeys
 	})
 }
