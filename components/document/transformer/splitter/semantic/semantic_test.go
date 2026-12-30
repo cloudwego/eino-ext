@@ -138,3 +138,39 @@ func TestSemanticSplitter(t *testing.T) {
 		})
 	}
 }
+
+// strictEmbedding rejects empty inputs like hosted embedding APIs do.
+type strictEmbedding struct{}
+
+func (strictEmbedding) EmbedStrings(ctx context.Context, texts []string, opts ...embedding.Option) ([][]float64, error) {
+	ret := make([][]float64, len(texts))
+	for i, text := range texts {
+		if text == "" {
+			return nil, fmt.Errorf("input %d is empty", i)
+		}
+		ret[i] = []float64{float64(len(text)), 1}
+	}
+	return ret, nil
+}
+
+// text ending with a separator leaves an empty trailing piece after SplitAfter
+func TestSemanticSplitterNoEmptyEmbeddingInput(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewSplitter(ctx, &Config{Embedding: strictEmbedding{}, Separators: []string{".", "\n"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{"First sentence. Second sentence.", "Only one sentence.", "line one\nline two\n", ""} {
+		got, err := s.Transform(ctx, []*schema.Document{{Content: content}})
+		if err != nil {
+			t.Fatalf("Transform(%q) error: %v", content, err)
+		}
+		joined := ""
+		for _, d := range got {
+			joined += d.Content
+		}
+		if joined != content {
+			t.Errorf("Transform(%q) lost text: %q", content, joined)
+		}
+	}
+}
