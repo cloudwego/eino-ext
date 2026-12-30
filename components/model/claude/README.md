@@ -109,6 +109,20 @@ func main() {
 
 ```
 
+### Prompt cache writes by duration
+
+Use the message returned by `Generate` as `resp` below. For `Stream`, use the message returned by `schema.ConcatMessageStream` after checking its error.
+
+```go
+for _, ttl := range []claude.CacheTTL{claude.CacheTTL5m, claude.CacheTTL1h} {
+	if tokens, ok := claude.GetCacheCreationInputTokensByTTL(resp, ttl); ok {
+		fmt.Printf("%s: %d cache write tokens\n", ttl, tokens)
+	}
+}
+```
+
+A reported zero prints `0`. A duration omitted by the provider is skipped. When usage is available, `resp.ResponseMeta.Usage.PromptTokenDetails.CacheWriteTokens` contains the total across durations.
+
 ## Configuration
 
 The model can be configured using the `claude.ChatModelConfig` struct:

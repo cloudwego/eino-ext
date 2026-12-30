@@ -108,6 +108,20 @@ func main() {
 }
 ```
 
+### 按缓存时长读取写入量
+
+下例的 `resp` 是 `Generate` 返回的消息。使用 `Stream` 时，先调用 `schema.ConcatMessageStream` 合并响应并检查错误，再将返回的消息作为 `resp`。
+
+```go
+for _, ttl := range []claude.CacheTTL{claude.CacheTTL5m, claude.CacheTTL1h} {
+	if tokens, ok := claude.GetCacheCreationInputTokensByTTL(resp, ttl); ok {
+		fmt.Printf("%s: %d cache write tokens\n", ttl, tokens)
+	}
+}
+```
+
+服务端明确报告零值时会输出 `0`，省略某个时长时则跳过该项。有用量数据时，可通过 `resp.ResponseMeta.Usage.PromptTokenDetails.CacheWriteTokens` 读取各时长的写入总量。
+
 ## 配置
 
 可以使用 `claude.ChatModelConfig` 结构体配置模型：

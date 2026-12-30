@@ -42,12 +42,12 @@ type CacheControl struct {
 }
 
 const (
-	keyOfThinking                  = "_eino_claude_thinking"
-	keyOfBreakPoint                = "_eino_claude_breakpoint"
-	keyOfBreakPointTTL             = "_eino_claude_breakpoint_ttl"
-	keyOfThinkingSignature         = "_eino_claude_thinking_signature"
-	keyOfToolSearchEvents          = "_eino_claude_tool_search_events"
-	keyOfCacheCreationInputTokens  = "_eino_claude_cache_creation_input_tokens"
+	keyOfThinking                 = "_eino_claude_thinking"
+	keyOfBreakPoint               = "_eino_claude_breakpoint"
+	keyOfBreakPointTTL            = "_eino_claude_breakpoint_ttl"
+	keyOfThinkingSignature        = "_eino_claude_thinking_signature"
+	keyOfToolSearchEvents         = "_eino_claude_tool_search_events"
+	keyOfCacheCreationInputTokens = "_eino_claude_cache_creation_input_tokens"
 )
 
 func GetThinking(msg *schema.Message) (string, bool) {
@@ -220,7 +220,7 @@ type ToolSearchEventToolReference struct {
 
 // GetCacheCreationInputTokens returns the Anthropic cache_creation_input_tokens
 // count from the message. This is the number of input tokens written into a new
-// prompt cache entry, billed at ~125% of the base input token rate.
+// prompt cache entry, summed across all cache durations.
 //
 // The cache-read side is available through the standard token usage path:
 //
@@ -231,6 +231,17 @@ type ToolSearchEventToolReference struct {
 // so the final concatenated message carries the correct count without accumulation.
 func GetCacheCreationInputTokens(msg *schema.Message) (int, bool) {
 	return getMsgExtraValue[int](msg, keyOfCacheCreationInputTokens)
+}
+
+// GetCacheCreationInputTokensByTTL returns the number of input tokens written
+// at the requested cache duration. The boolean reports whether Anthropic supplied
+// this count, including an explicit zero.
+func GetCacheCreationInputTokensByTTL(msg *schema.Message, ttl CacheTTL) (int, bool) {
+	return getMsgExtraValue[int](msg, cacheCreationTokensKey(ttl))
+}
+
+func cacheCreationTokensKey(ttl CacheTTL) string {
+	return keyOfCacheCreationInputTokens + "_" + string(ttl)
 }
 
 func setCacheCreationInputTokens(msg *schema.Message, tokens int) {

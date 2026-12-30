@@ -17,10 +17,16 @@
 package claude
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/cloudwego/eino/schema"
 )
@@ -125,6 +131,82 @@ func TestConvOutputMessageCacheCreation(t *testing.T) {
 		_, ok := GetCacheCreationInputTokens(msg)
 		assert.False(t, ok)
 	})
+}
+
+func TestCacheCreationInputTokensByTTL(t *testing.T) {
+	tests := []struct {
+		name      string
+		usage     string
+		aggregate int
+		want      map[CacheTTL]int
+	}{
+		{
+			name:      "mostly five minutes",
+			usage:     `{"cache_creation_input_tokens":160,"cache_creation":{"ephemeral_5m_input_tokens":120,"ephemeral_1h_input_tokens":40}}`,
+			aggregate: 160,
+			want:      map[CacheTTL]int{CacheTTL5m: 120, CacheTTL1h: 40},
+		},
+		{
+			name:      "mostly one hour",
+			usage:     `{"cache_creation_input_tokens":160,"cache_creation":{"ephemeral_5m_input_tokens":40,"ephemeral_1h_input_tokens":120}}`,
+			aggregate: 160,
+			want:      map[CacheTTL]int{CacheTTL5m: 40, CacheTTL1h: 120},
+		},
+		{
+			name:      "aggregate only",
+			usage:     `{"cache_creation_input_tokens":160}`,
+			aggregate: 160,
+		},
+		{
+			name:  "explicit zero",
+			usage: `{"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0}}`,
+			want:  map[CacheTTL]int{CacheTTL5m: 0, CacheTTL1h: 0},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// The SDK exposes the TTL breakdown on the message and message_start.
+			// The cumulative message_delta can carry the aggregate without the split.
+			message := `{"id":"msg_test","type":"message","role":"assistant","content":[],"usage":` + tc.usage + `}`
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct{ Stream bool }
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				if req.Stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprintf(w, "event: message_start\ndata: "+`{"type":"message_start","message":%s}`+"\n\n", message)
+					fmt.Fprintf(w, "event: message_delta\ndata: "+`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"cache_creation_input_tokens":%d}}`+"\n\n", tc.aggregate)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, message)
+			}))
+			defer server.Close()
+
+			ctx := context.Background()
+			model, err := NewChatModel(ctx, &Config{APIKey: "test-key", Model: "test", BaseURL: &server.URL})
+			require.NoError(t, err)
+			input := []*schema.Message{schema.UserMessage("hello")}
+			generated, err := model.Generate(ctx, input)
+			require.NoError(t, err)
+			stream, err := model.Stream(ctx, input)
+			require.NoError(t, err)
+			joined, err := schema.ConcatMessageStream(stream)
+			require.NoError(t, err)
+
+			for _, msg := range []*schema.Message{generated, joined} {
+				assert.Equal(t, tc.aggregate, msg.ResponseMeta.Usage.PromptTokenDetails.CacheWriteTokens)
+				for _, ttl := range []CacheTTL{CacheTTL5m, CacheTTL1h} {
+					want, present := tc.want[ttl]
+					tokens, ok := GetCacheCreationInputTokensByTTL(msg, ttl)
+					assert.Equal(t, present, ok, ttl)
+					assert.Equal(t, want, tokens, ttl)
+				}
+			}
+		})
+	}
 }
 
 func TestGetCallbackOutputNoExtra(t *testing.T) {
