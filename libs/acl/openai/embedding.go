@@ -19,6 +19,7 @@ package openai
 import (
 	"context"
 	"net/http"
+	"sort"
 
 	"github.com/meguminnnnnnnnn/go-openai"
 
@@ -152,6 +153,11 @@ func (e *EmbeddingClient) EmbedStrings(ctx context.Context, texts []string, opts
 	if err != nil {
 		return nil, err
 	}
+
+	// Compatible endpoints can return a batch out of order or omit the indices.
+	sort.SliceStable(resp.Data, func(i, j int) bool {
+		return resp.Data[i].Index < resp.Data[j].Index
+	})
 
 	embeddings = make([][]float64, len(resp.Data))
 	for i, d := range resp.Data {
