@@ -336,6 +336,15 @@ func Test_toOllamaMessage(t *testing.T) {
 			convey.So(ollamaMsg.Images, convey.ShouldBeEmpty)
 		})
 
+		PatchConvey("test tool message keeps tool name", func() {
+			msg := schema.ToolMessage("sunny", "call_1", schema.WithToolName("get_weather"))
+			ollamaMsg, err := toOllamaMessage(msg)
+			convey.So(err, convey.ShouldBeNil)
+			convey.So(ollamaMsg.Role, convey.ShouldEqual, string(schema.Tool))
+			convey.So(ollamaMsg.Content, convey.ShouldEqual, "sunny")
+			convey.So(ollamaMsg.ToolName, convey.ShouldEqual, "get_weather")
+		})
+
 		PatchConvey("test UserInputMultiContent", func() {
 			msg := &schema.Message{
 				Role: schema.User,

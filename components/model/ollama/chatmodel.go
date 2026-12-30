@@ -364,6 +364,8 @@ func toOllamaMessage(einoMsg *schema.Message) (api.Message, error) {
 		Role:      string(einoMsg.Role),
 		Thinking:  einoMsg.ReasoningContent,
 		ToolCalls: toolCalls,
+		// Ollama uses tool_name to tell the model which tool returned this result.
+		ToolName: einoMsg.ToolName,
 	}
 
 	if len(einoMsg.UserInputMultiContent) == 0 && len(einoMsg.AssistantGenMultiContent) == 0 && len(einoMsg.MultiContent) == 0 {
