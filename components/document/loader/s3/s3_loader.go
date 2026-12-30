@@ -158,8 +158,11 @@ func (l *loader) Load(ctx context.Context, src document.Source, opts ...document
 	}
 
 	if l.useObjectKeyAsID {
-		for _, doc := range docs {
+		for i, doc := range docs {
 			doc.ID = key
+			if len(docs) > 1 {
+				doc.ID = fmt.Sprintf("%s_%d", key, i)
+			}
 		}
 	}
 
