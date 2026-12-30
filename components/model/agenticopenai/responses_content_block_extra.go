@@ -24,10 +24,12 @@ import (
 
 type blockExtraItemID string
 type blockExtraItemStatus string
+type blockExtraItemPhase string
 
 const (
 	itemIDKey            = "openai-item-id"
 	itemStatusKey        = "openai-item-status"
+	itemPhaseKey         = "openai-item-phase"
 	isToolSearchToolCall = "openai-tool-search-tool-call"
 	toolCallNamespaceKey = "openai-tool-call-namespace"
 )
@@ -64,6 +66,22 @@ func GetItemStatus(block *schema.ContentBlock) (string, bool) {
 	}
 	itemStatusStr, ok := getBlockExtraValue[string](block, itemStatusKey)
 	return itemStatusStr, ok
+}
+
+func setItemPhase(block *schema.ContentBlock, phase string) {
+	if phase != "" {
+		setBlockExtraValue(block, itemPhaseKey, blockExtraItemPhase(phase))
+	}
+}
+
+// GetItemPhase returns the upstream Responses message phase, such as commentary or final_answer.
+// A missing phase is unknown; it is not inferred from message text or tool calls.
+func GetItemPhase(block *schema.ContentBlock) (string, bool) {
+	phase, ok := getBlockExtraValue[blockExtraItemPhase](block, itemPhaseKey)
+	if ok {
+		return string(phase), true
+	}
+	return getBlockExtraValue[string](block, itemPhaseKey)
 }
 
 func setToolSearchToolCall(block *schema.ContentBlock) {

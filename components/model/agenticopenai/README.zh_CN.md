@@ -416,6 +416,24 @@ type AssistantGenTextExtension struct {
 > **说明：** `AssistantGenText` 同样暴露了供其他厂商使用的通用 `Extension any` 字段，但本包只会填充
 > `OpenAIExtension`。
 
+### Responses 消息阶段
+
+对于返回消息 `phase` 的 Responses 模型，可以通过 `GetItemPhase` 读取每个
+`AssistantGenText` 内容块的阶段：
+
+```go
+phase, known := agenticopenai.GetItemPhase(block)
+// phase 可以是 "commentary" 或 "final_answer"，模型未返回时 known 为 false。
+```
+
+阶段保存在 `ContentBlock.Extra["openai-item-phase"]`，作为 Assistant 历史消息回传时也会保留。
+转换为其他消息格式时，应保留块的 `Extra`。流式模型可能直到 `response.output_item.done`
+才给出或修正阶段；此时空正文 chunk 会携带更新，拼接时使用最后一次返回的阶段。
+SDK 不会根据正文或工具调用推断缺失的阶段。
+
+将流式块适配为经典 `schema.Message` 时，应同时保留 `StreamingMeta` 和 `Extra`，
+按文本块索引应用阶段更新。经典消息拼接可能将不相邻的更新保留为独立空正文 part。
+
 ### ServerToolCall 与 ServerToolResult
 
 当模型调用内置服务器工具（web search、file search、code interpreter、image generation、shell 或 tool

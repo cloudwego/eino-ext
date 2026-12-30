@@ -418,6 +418,27 @@ type AssistantGenTextExtension struct {
 > **Note:** `AssistantGenText` also exposes a generic `Extension any` field for other providers, but this
 > package only ever populates `OpenAIExtension`.
 
+### Responses Message Phase
+
+For Responses models that return a message `phase`, use `GetItemPhase` on each
+`AssistantGenText` content block:
+
+```go
+phase, known := agenticopenai.GetItemPhase(block)
+// phase can be "commentary" or "final_answer". known is false when it was not returned.
+```
+
+The phase is stored in `ContentBlock.Extra["openai-item-phase"]` and preserved when
+assistant messages are sent back as conversation history. Keep `Extra` when adapting
+content blocks to another message format. Streaming models may provide or revise the
+phase only in `response.output_item.done`; an empty text chunk can carry that update,
+and concatenation keeps the latest returned phase. The SDK does not infer missing
+phases from text or tool calls.
+
+When adapting streaming blocks to classic `schema.Message`, preserve `StreamingMeta`
+as well as `Extra` and apply phase updates to the matching block index. Classic
+message concatenation can retain non-adjacent updates as separate empty text parts.
+
 ### ServerToolCall & ServerToolResult
 
 When the model invokes a built-in server tool (web search, file search, code interpreter, image generation,
