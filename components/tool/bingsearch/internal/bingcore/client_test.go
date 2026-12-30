@@ -304,6 +304,34 @@ func TestNew(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name: "TestNew_Custom_BaseURL",
+			args: args{
+				config: &Config{
+					BaseURL: "https://custom.example.com/v7.0/search",
+					Headers: map[string]string{
+						"Ocp-Apim-Subscription-Key": "api_key_to_test",
+					},
+				},
+			},
+			want: &BingClient{
+				client:  &http.Client{Timeout: 30 * time.Second},
+				baseURL: "https://custom.example.com/v7.0/search",
+				headers: map[string]string{
+					"Ocp-Apim-Subscription-Key": "api_key_to_test",
+				},
+				timeout: 30 * time.Second,
+				config: &Config{
+					BaseURL: "https://custom.example.com/v7.0/search",
+					Headers: map[string]string{
+						"Ocp-Apim-Subscription-Key": "api_key_to_test",
+					},
+					Timeout:    30 * time.Second,
+					MaxRetries: 3,
+				},
+			},
+			wantErr: false,
+		},
+		{
 			name: "TestNew_Invalid_Proxy",
 			args: args{
 				config: &Config{

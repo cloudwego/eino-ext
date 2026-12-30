@@ -18,6 +18,8 @@ package bingsearch
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 	"time"
@@ -272,4 +274,37 @@ func Test_bingSearch_Search(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBingSearch_CustomBaseURL(t *testing.T) {
+	var gotPath, gotQuery, gotKey string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotQuery = r.URL.Query().Get("q")
+		gotKey = r.Header.Get("Ocp-Apim-Subscription-Key")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"webPages":{"value":[{"name":"Eino","url":"https://github.com/cloudwego/eino","snippet":"Go LLM framework"}]}}`))
+	}))
+	defer srv.Close()
+
+	s, err := newBingSearch(&Config{
+		APIKey:  "test_key",
+		BaseURL: srv.URL + "/v7.0/search",
+	})
+	assert.NoError(t, err)
+
+	resp, err := s.Search(context.Background(), &SearchRequest{Query: "eino"})
+	assert.NoError(t, err)
+	assert.Equal(t, "/v7.0/search", gotPath)
+	assert.Equal(t, "eino", gotQuery)
+	assert.Equal(t, "test_key", gotKey)
+	assert.Equal(t, &SearchResponse{
+		Results: []*SearchResult{
+			{
+				Title:       "Eino",
+				URL:         "https://github.com/cloudwego/eino",
+				Description: "Go LLM framework",
+			},
+		},
+	}, resp)
 }

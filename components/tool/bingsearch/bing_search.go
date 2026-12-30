@@ -66,6 +66,10 @@ type Config struct {
 	// APIKey The API key is required to access the Bing Web Search API.
 	APIKey string `json:"api_key"`
 
+	// BaseURL specifies a custom endpoint URL for the Bing Web Search API.
+	// Optional, default: "https://api.bing.microsoft.com/v7.0/search"
+	BaseURL string `json:"base_url"`
+
 	// Region specifies the Bing search region and is used to customize the search results for a specific country or language.
 	// Optional, default: ""
 	Region Region `json:"region"`
@@ -176,6 +180,7 @@ func newBingSearch(config *Config) (*bingSearch, error) {
 	}
 
 	bingConfig := &bingcore.Config{
+		BaseURL:    config.BaseURL,
 		Headers:    config.Headers,
 		Timeout:    config.Timeout,
 		ProxyURL:   config.ProxyURL,

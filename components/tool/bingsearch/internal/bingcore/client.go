@@ -38,6 +38,10 @@ type BingClient struct {
 
 // Config represents the Bing search client configuration.
 type Config struct {
+	// BaseURL specifies a custom endpoint URL for the Bing Web Search API.
+	// Default: "https://api.bing.microsoft.com/v7.0/search"
+	BaseURL string `json:"base_url"`
+
 	// Headers specifies custom HTTP headers to be sent with each request.
 	// Common headers like "User-Agent" can be set here.
 	// Default:
@@ -88,9 +92,14 @@ func New(config *Config) (*BingClient, error) {
 		config.MaxRetries = 3
 	}
 
+	baseURL := searchURL
+	if config.BaseURL != "" {
+		baseURL = config.BaseURL
+	}
+
 	c := &BingClient{
 		client:  &http.Client{Timeout: config.Timeout},
-		baseURL: searchURL,
+		baseURL: baseURL,
 		headers: config.Headers,
 		timeout: config.Timeout,
 		config:  config,
