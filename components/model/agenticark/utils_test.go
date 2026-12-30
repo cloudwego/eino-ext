@@ -17,11 +17,36 @@
 package agenticark
 
 import (
+	"encoding/json"
+	"testing"
+
 	"github.com/bytedance/mockey"
 	"github.com/stretchr/testify/assert"
-
-	"testing"
 )
+
+func TestFloat64FromFloat32(t *testing.T) {
+	tests := []struct {
+		in       float32
+		wantVal  float64
+		wantJSON string
+	}{
+		{in: 0, wantVal: 0, wantJSON: "0"},
+		{in: 0.1, wantVal: 0.1, wantJSON: "0.1"},
+		{in: 0.2, wantVal: 0.2, wantJSON: "0.2"},
+		{in: 0.3, wantVal: 0.3, wantJSON: "0.3"},
+		{in: 0.7, wantVal: 0.7, wantJSON: "0.7"},
+		{in: 0.9, wantVal: 0.9, wantJSON: "0.9"},
+		{in: 1.0, wantVal: 1.0, wantJSON: "1"},
+	}
+
+	for _, tt := range tests {
+		got := float64FromFloat32(tt.in)
+		assert.Equal(t, tt.wantVal, got)
+		b, err := json.Marshal(got)
+		assert.NoError(t, err)
+		assert.Equal(t, tt.wantJSON, string(b))
+	}
+}
 
 func TestCoalesce(t *testing.T) {
 	mockey.PatchConvey("TestCoalesce", t, func() {

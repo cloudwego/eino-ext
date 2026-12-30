@@ -657,10 +657,10 @@ func (m *Model) prePopulateConfig(responseReq *responses.ResponsesRequest, optio
 
 	// options configuration
 	if options.TopP != nil {
-		responseReq.TopP = ptrOf(float64(*options.TopP))
+		responseReq.TopP = ptrOf(float64FromFloat32(*options.TopP))
 	}
 	if options.Temperature != nil {
-		responseReq.Temperature = ptrOf(float64(*options.Temperature))
+		responseReq.Temperature = ptrOf(float64FromFloat32(*options.Temperature))
 	}
 	responseReq.Model = *options.Model
 	if options.Model != nil {
