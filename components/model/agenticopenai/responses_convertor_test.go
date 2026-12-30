@@ -17,6 +17,7 @@
 package agenticopenai
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/bytedance/mockey"
@@ -481,6 +482,35 @@ func TestAssistantGenTextToInputItem(t *testing.T) {
 	})
 }
 
+func TestToAssistantRoleInputItemsPhase(t *testing.T) {
+	mockey.PatchConvey("TestToAssistantRoleInputItemsPhase", t, func() {
+		mockey.PatchConvey("sends the phase the block carries", func() {
+			block := schema.NewContentBlock(&schema.AssistantGenText{Text: "Done."})
+			setItemID(block, "msg_2")
+			setItemStatus(block, "completed")
+			setItemPhase(block, "final_answer")
+
+			items, err := toAssistantRoleInputItems(&schema.AgenticMessage{
+				Role:          schema.AgenticRoleTypeAssistant,
+				ContentBlocks: []*schema.ContentBlock{block},
+			})
+			assert.NoError(t, err)
+			assertInputItemPhases(t, items, "final_answer")
+		})
+
+		mockey.PatchConvey("sends no phase when the block has none", func() {
+			block := schema.NewContentBlock(&schema.AssistantGenText{Text: "Done."})
+
+			items, err := toAssistantRoleInputItems(&schema.AgenticMessage{
+				Role:          schema.AgenticRoleTypeAssistant,
+				ContentBlocks: []*schema.ContentBlock{block},
+			})
+			assert.NoError(t, err)
+			assertInputItemPhases(t, items, "")
+		})
+	})
+}
+
 func TestTextAnnotationToOutputTextAnnotation(t *testing.T) {
 	mockey.PatchConvey("textAnnotationToOutputTextAnnotation", t, func() {
 		mockey.PatchConvey("file_citation", func() {
@@ -730,6 +760,106 @@ func TestToOutputMessage(t *testing.T) {
 		assert.Len(t, msg.ContentBlocks, 2)
 		assert.NotNil(t, msg.ResponseMeta)
 	})
+}
+
+func TestOutputMessageToContentBlocksKeepsPhase(t *testing.T) {
+	mockey.PatchConvey("TestOutputMessageToContentBlocksKeepsPhase", t, func() {
+		item := responses.ResponseOutputMessage{
+			ID:     "m1",
+			Status: "completed",
+			Phase:  responses.ResponseOutputMessagePhaseCommentary,
+			Content: []responses.ResponseOutputMessageContentUnion{
+				{Type: "output_text", Text: "Checking the files.", Annotations: []responses.ResponseOutputTextAnnotationUnion{}},
+				{Type: "refusal", Refusal: "no"},
+			},
+		}
+		blocks, err := outputMessageToContentBlocks(item)
+		assert.NoError(t, err)
+		assertBlockPhases(t, blocks, "commentary", "commentary")
+	})
+}
+
+func TestAssistantPhaseNonStreamingRoundTrip(t *testing.T) {
+	mockey.PatchConvey("TestAssistantPhaseNonStreamingRoundTrip", t, func() {
+		resp := &responses.Response{Output: []responses.ResponseOutputItemUnion{
+			decodeOutputItem(t, `{"type":"message","id":"msg_1","status":"completed","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Checking the files.","annotations":[]}]}`),
+			decodeOutputItem(t, `{"type":"message","id":"msg_2","status":"completed","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Done.","annotations":[]}]}`),
+			decodeOutputItem(t, `{"type":"message","id":"msg_3","status":"completed","role":"assistant","content":[{"type":"output_text","text":"No phase.","annotations":[]}]}`),
+		}}
+
+		msg, err := toOutputMessage(resp, &model.Options{})
+		assert.NoError(t, err)
+		if !assert.NotNil(t, msg) {
+			return
+		}
+		if assert.Len(t, msg.ContentBlocks, 3) {
+			assertBlockPhases(t, msg.ContentBlocks, "commentary", "final_answer", "")
+		}
+
+		// A caller that replays history keeps the message as JSON and reloads it.
+		data, err := json.Marshal(msg)
+		assert.NoError(t, err)
+		reloaded := &schema.AgenticMessage{}
+		assert.NoError(t, json.Unmarshal(data, reloaded))
+
+		items, err := toAssistantRoleInputItems(reloaded)
+		assert.NoError(t, err)
+		assertInputItemPhases(t, items, "commentary", "final_answer", "")
+	})
+}
+
+// decodeOutputItem builds an output item from its wire JSON. AsAny only resolves
+// an item that was decoded, not one built as a Go literal.
+func decodeOutputItem(t *testing.T, data string) responses.ResponseOutputItemUnion {
+	t.Helper()
+	var item responses.ResponseOutputItemUnion
+	if !assert.NoError(t, json.Unmarshal([]byte(data), &item)) {
+		t.FailNow()
+	}
+	return item
+}
+
+// assertBlockPhases checks the phase of each assistant text block. An empty
+// want means the block must carry no phase.
+func assertBlockPhases(t *testing.T, blocks []*schema.ContentBlock, want ...string) {
+	t.Helper()
+	if !assert.Len(t, blocks, len(want)) {
+		return
+	}
+	for i, phase := range want {
+		got, ok := GetItemPhase(blocks[i])
+		if phase == "" {
+			assert.False(t, ok, "block %d: unexpected phase %q", i, got)
+			continue
+		}
+		assert.True(t, ok, "block %d: phase missing", i)
+		assert.Equal(t, phase, got, "block %d", i)
+	}
+}
+
+// assertInputItemPhases checks the phase each replayed item puts on the wire.
+// An empty want means the item must carry no phase.
+func assertInputItemPhases(t *testing.T, items []responses.ResponseInputItemUnionParam, want ...string) {
+	t.Helper()
+	if !assert.Len(t, items, len(want)) {
+		return
+	}
+	for i, phase := range want {
+		data, err := json.Marshal(&items[i])
+		if !assert.NoError(t, err) {
+			continue
+		}
+		wire := map[string]any{}
+		if !assert.NoError(t, json.Unmarshal(data, &wire)) {
+			continue
+		}
+		got, has := wire["phase"]
+		if phase == "" {
+			assert.False(t, has, "item %d: unexpected phase %v", i, got)
+			continue
+		}
+		assert.Equal(t, phase, got, "item %d", i)
+	}
 }
 
 func TestOutputMessageToContentBlocks(t *testing.T) {

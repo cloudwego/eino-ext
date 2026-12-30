@@ -266,6 +266,8 @@ type streamReceiver struct {
 
 	ProcessingAssistantGenTextBlockIndex map[string]map[int]bool
 
+	MessageItemTextBlockIndexes map[string]map[int]bool
+
 	MaxBlockIndex int
 	IndexMapper   map[string]int
 
@@ -282,6 +284,7 @@ func newStreamReceiver(options *model.Options) *streamReceiver {
 	return &streamReceiver{
 		Options:                              options,
 		ProcessingAssistantGenTextBlockIndex: map[string]map[int]bool{},
+		MessageItemTextBlockIndexes:          map[string]map[int]bool{},
 		MaxBlockIndex:                        -1,
 		IndexMapper:                          map[string]int{},
 		MaxReasoningSummaryIndex:             map[string]int{},
@@ -579,18 +582,35 @@ func (r *streamReceiver) itemDoneEventOutputMessageToContentBlock(item responses
 	}
 
 	for idx := range indices {
-		meta := &schema.StreamingMeta{Index: idx}
-		block := schema.NewContentBlockChunk(&schema.AssistantGenText{}, meta)
+		blocks = append(blocks, messageItemDoneBlock(idx, item))
+	}
 
-		setItemID(block, item.ID)
-		if string(item.Status) != "" {
-			setItemStatus(block, string(item.Status))
+	// Content parts that already completed left the processing set, so their
+	// blocks only receive the item's phase from a chunk of their own.
+	if item.Phase != "" {
+		for idx := range r.MessageItemTextBlockIndexes[item.ID] {
+			if !indices[idx] {
+				blocks = append(blocks, messageItemDoneBlock(idx, item))
+			}
 		}
-
-		blocks = append(blocks, block)
 	}
 
 	return blocks, nil
+}
+
+func messageItemDoneBlock(idx int, item responses.ResponseOutputMessage) *schema.ContentBlock {
+	meta := &schema.StreamingMeta{Index: idx}
+	block := schema.NewContentBlockChunk(&schema.AssistantGenText{}, meta)
+
+	setItemID(block, item.ID)
+	if string(item.Status) != "" {
+		setItemStatus(block, string(item.Status))
+	}
+	if string(item.Phase) != "" {
+		setItemPhase(block, string(item.Phase))
+	}
+
+	return block
 }
 
 func (r *streamReceiver) itemDoneEventReasoningToContentBlock(outputIdx int64, item responses.ResponseReasoningItem) (block *schema.ContentBlock, err error) {
@@ -803,6 +823,14 @@ func (r *streamReceiver) contentPartAddedEventToContentBlock(ev responses.Respon
 		}
 
 		indices[blockIdx] = true
+
+		itemBlocks := r.MessageItemTextBlockIndexes[ev.ItemID]
+		if itemBlocks == nil {
+			itemBlocks = map[int]bool{}
+			r.MessageItemTextBlockIndexes[ev.ItemID] = itemBlocks
+		}
+
+		itemBlocks[blockIdx] = true
 
 		meta := &schema.StreamingMeta{Index: blockIdx}
 		block = schema.NewContentBlockChunk(&schema.AssistantGenText{}, meta)

@@ -17,6 +17,8 @@
 package agenticopenai
 
 import (
+	"bytes"
+	"encoding/gob"
 	"testing"
 
 	"github.com/bytedance/mockey"
@@ -95,6 +97,93 @@ func TestGetItemStatus(t *testing.T) {
 			assert.False(t, ok)
 			assert.Equal(t, "", status)
 		})
+	})
+}
+
+func TestSetItemPhase(t *testing.T) {
+	mockey.PatchConvey("TestSetItemPhase", t, func() {
+		mockey.PatchConvey("set value into Extra", func() {
+			block := &schema.ContentBlock{}
+			setItemPhase(block, "commentary")
+
+			val, ok := block.Extra[itemPhaseKey]
+			assert.True(t, ok)
+			assert.Equal(t, blockExtraItemPhase("commentary"), val)
+		})
+
+		mockey.PatchConvey("nil block should not panic", func() {
+			assert.NotPanics(t, func() {
+				setItemPhase(nil, "commentary")
+			})
+		})
+	})
+}
+
+func TestGetItemPhase(t *testing.T) {
+	mockey.PatchConvey("TestGetItemPhase", t, func() {
+		mockey.PatchConvey("found", func() {
+			block := &schema.ContentBlock{Extra: map[string]any{itemPhaseKey: blockExtraItemPhase("final_answer")}}
+			phase, ok := GetItemPhase(block)
+			assert.True(t, ok)
+			assert.Equal(t, "final_answer", phase)
+		})
+
+		mockey.PatchConvey("found as a plain string, as after a json round trip", func() {
+			block := &schema.ContentBlock{Extra: map[string]any{itemPhaseKey: "final_answer"}}
+			phase, ok := GetItemPhase(block)
+			assert.True(t, ok)
+			assert.Equal(t, "final_answer", phase)
+		})
+
+		mockey.PatchConvey("not found", func() {
+			block := &schema.ContentBlock{Extra: map[string]any{}}
+			phase, ok := GetItemPhase(block)
+			assert.False(t, ok)
+			assert.Equal(t, "", phase)
+		})
+	})
+}
+
+func TestItemPhaseCheckpointRoundTrip(t *testing.T) {
+	mockey.PatchConvey("TestItemPhaseCheckpointRoundTrip", t, func() {
+		block := schema.NewContentBlock(&schema.AssistantGenText{Text: "t"})
+		setItemPhase(block, "commentary")
+
+		// Eino persists graph and ADK checkpoints with gob, which needs the type of
+		// every Extra value to be registered.
+		var buf bytes.Buffer
+		if !assert.NoError(t, gob.NewEncoder(&buf).Encode(block)) {
+			t.FailNow()
+		}
+
+		decoded := &schema.ContentBlock{}
+		assert.NoError(t, gob.NewDecoder(&buf).Decode(decoded))
+		phase, ok := GetItemPhase(decoded)
+		assert.True(t, ok)
+		assert.Equal(t, "commentary", phase)
+	})
+}
+
+func TestConcatChunksWithItemPhase(t *testing.T) {
+	mockey.PatchConvey("TestConcatChunksWithItemPhase", t, func() {
+		newChunk := func() *schema.ContentBlock {
+			block := schema.NewContentBlockChunk(&schema.AssistantGenText{}, &schema.StreamingMeta{Index: 0})
+			setItemPhase(block, "commentary")
+			return block
+		}
+
+		msg, err := schema.ConcatAgenticMessages([]*schema.AgenticMessage{
+			{Role: schema.AgenticRoleTypeAssistant, ContentBlocks: []*schema.ContentBlock{newChunk()}},
+			{Role: schema.AgenticRoleTypeAssistant, ContentBlocks: []*schema.ContentBlock{newChunk()}},
+		})
+		if !assert.NoError(t, err) {
+			return
+		}
+		if assert.Len(t, msg.ContentBlocks, 1) {
+			phase, ok := GetItemPhase(msg.ContentBlocks[0])
+			assert.True(t, ok)
+			assert.Equal(t, "commentary", phase)
+		}
 	})
 }
 

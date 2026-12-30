@@ -18,12 +18,18 @@ package agenticopenai
 
 import (
 	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/bytedance/mockey"
 	"github.com/bytedance/sonic"
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
+	"github.com/openai/openai-go/v3/packages/ssestream"
 	"github.com/openai/openai-go/v3/responses"
 	"github.com/stretchr/testify/assert"
 )
@@ -31,6 +37,7 @@ import (
 func TestNewStreamReceiverInit(t *testing.T) {
 	r := newStreamReceiver(&model.Options{})
 	assert.NotNil(t, r.ProcessingAssistantGenTextBlockIndex)
+	assert.NotNil(t, r.MessageItemTextBlockIndexes)
 	assert.Equal(t, -1, r.MaxBlockIndex)
 	assert.NotNil(t, r.IndexMapper)
 	assert.NotNil(t, r.MaxReasoningSummaryIndex)
@@ -1343,4 +1350,142 @@ func TestItemAddedEventToContentBlockShell(t *testing.T) {
 		assert.NotNil(t, blocks[0].ServerToolResult)
 		assert.Equal(t, string(ServerToolNameShell), blocks[0].ServerToolResult.Name)
 	})
+}
+
+func TestItemDoneEventOutputMessageToContentBlockKeepsPhase(t *testing.T) {
+	r := newStreamReceiver(&model.Options{})
+	r.ProcessingAssistantGenTextBlockIndex["mid"] = map[int]bool{0: true}
+
+	item := responses.ResponseOutputMessage{
+		ID:     "mid",
+		Status: responses.ResponseOutputMessageStatusCompleted,
+		Phase:  responses.ResponseOutputMessagePhaseFinalAnswer,
+	}
+	blocks, err := r.itemDoneEventOutputMessageToContentBlock(item)
+	assert.NoError(t, err)
+	assertBlockPhases(t, blocks, "final_answer")
+}
+
+// scriptedEventDecoder replays a fixed list of server-sent events.
+type scriptedEventDecoder struct {
+	events []ssestream.Event
+	next   int
+}
+
+func (d *scriptedEventDecoder) Next() bool {
+	if d.next >= len(d.events) {
+		return false
+	}
+	d.next++
+	return true
+}
+
+func (d *scriptedEventDecoder) Event() ssestream.Event { return d.events[d.next-1] }
+
+func (d *scriptedEventDecoder) Close() error { return nil }
+
+func (d *scriptedEventDecoder) Err() error { return nil }
+
+// messageItemEvents returns the events the API sends for one assistant message
+// item, with one text content part per text: the item is added, each content
+// part is added, receives one delta and completes, then the item completes.
+func messageItemEvents(outputIndex int, itemID, phase string, texts ...string) []ssestream.Event {
+	phaseField := ""
+	if phase != "" {
+		phaseField = fmt.Sprintf(`,"phase":%q`, phase)
+	}
+
+	events := []ssestream.Event{{
+		Data: []byte(fmt.Sprintf(`{"type":"response.output_item.added","output_index":%d,"item":{"type":"message","id":%q,"status":"in_progress","role":"assistant","content":[]}}`, outputIndex, itemID)),
+	}}
+
+	parts := make([]string, 0, len(texts))
+	for contentIndex, text := range texts {
+		parts = append(parts, fmt.Sprintf(`{"type":"output_text","text":%q,"annotations":[]}`, text))
+		events = append(events,
+			ssestream.Event{Data: []byte(fmt.Sprintf(`{"type":"response.content_part.added","output_index":%d,"item_id":%q,"content_index":%d,"part":{"type":"output_text","text":"","annotations":[]}}`, outputIndex, itemID, contentIndex))},
+			ssestream.Event{Data: []byte(fmt.Sprintf(`{"type":"response.output_text.delta","output_index":%d,"item_id":%q,"content_index":%d,"delta":%q}`, outputIndex, itemID, contentIndex, text))},
+			ssestream.Event{Data: []byte(fmt.Sprintf(`{"type":"response.content_part.done","output_index":%d,"item_id":%q,"content_index":%d,"part":%s}`, outputIndex, itemID, contentIndex, parts[contentIndex]))},
+		)
+	}
+
+	events = append(events, ssestream.Event{Data: []byte(fmt.Sprintf(
+		`{"type":"response.output_item.done","output_index":%d,"item":{"type":"message","id":%q,"status":"completed","role":"assistant"%s,"content":[%s]}}`,
+		outputIndex, itemID, phaseField, strings.Join(parts, ",")))})
+
+	return events
+}
+
+// blockChunkSignature describes a streamed block chunk by its block index and
+// its Extra keys, so that a test can pin the exact chunk stream.
+func blockChunkSignature(block *schema.ContentBlock) string {
+	keys := make([]string, 0, len(block.Extra))
+	for key := range block.Extra {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return fmt.Sprintf("%d:%s", block.StreamingMeta.Index, strings.Join(keys, ","))
+}
+
+func TestAssistantPhaseStreamingRoundTrip(t *testing.T) {
+	// Each content part completes before its item does, as in a real stream.
+	// The bridge reads the phase from the done item; the added item carries it
+	// only as an optional field. The item without a phase comes first, so a
+	// phase that leaked from a later item would land on its blocks.
+	decoder := &scriptedEventDecoder{events: slices.Concat(
+		messageItemEvents(0, "msg_0", "", "No phase."),
+		messageItemEvents(1, "msg_1", "commentary", "Checking the files.", "Then summarizing."),
+		messageItemEvents(2, "msg_2", "final_answer", "Done."),
+		[]ssestream.Event{{Data: []byte(`{"type":"response.completed","response":{"id":"resp_1","status":"completed"}}`)}},
+	)}
+
+	reader, writer := schema.Pipe[*model.AgenticCallbackOutput](1)
+	go func() {
+		receivedStreamingResponse(
+			ssestream.NewStream[responses.ResponseStreamEventUnion](decoder, nil),
+			&model.AgenticConfig{}, writer, &model.Options{}, false)
+		writer.Close()
+	}()
+
+	var chunks []*schema.AgenticMessage
+	var blockChunks []string
+	for {
+		out, err := reader.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if !assert.NoError(t, err) {
+			break
+		}
+		chunks = append(chunks, out.Message)
+		for _, block := range out.Message.ContentBlocks {
+			blockChunks = append(blockChunks, blockChunkSignature(block))
+		}
+	}
+	reader.Close()
+
+	// A content part contributes three chunks: added, one delta, done. Only an
+	// item with a phase adds a fourth, which carries the phase.
+	partAdded := itemIDKey + "," + itemStatusKey
+	textDelta := itemIDKey
+	partDone := partAdded
+	phaseChunk := itemIDKey + "," + itemPhaseKey + "," + itemStatusKey
+	assert.ElementsMatch(t, []string{
+		"0:" + partAdded, "0:" + textDelta, "0:" + partDone,
+		"1:" + partAdded, "1:" + textDelta, "1:" + partDone, "1:" + phaseChunk,
+		"2:" + partAdded, "2:" + textDelta, "2:" + partDone, "2:" + phaseChunk,
+		"3:" + partAdded, "3:" + textDelta, "3:" + partDone, "3:" + phaseChunk,
+	}, blockChunks)
+
+	msg, err := schema.ConcatAgenticMessages(chunks)
+	if !assert.NoError(t, err) {
+		return
+	}
+	if assert.Len(t, msg.ContentBlocks, 4) {
+		assertBlockPhases(t, msg.ContentBlocks, "", "commentary", "commentary", "final_answer")
+	}
+
+	items, err := toAssistantRoleInputItems(msg)
+	assert.NoError(t, err)
+	assertInputItemPhases(t, items, "", "commentary", "commentary", "final_answer")
 }
