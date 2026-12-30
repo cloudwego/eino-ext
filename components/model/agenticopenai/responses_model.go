@@ -19,6 +19,7 @@ package agenticopenai
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"runtime/debug"
 	"time"
@@ -380,6 +381,22 @@ func toCallbackConfig(req *responses.ResponseNewParams) *model.AgenticConfig {
 	}
 }
 
+const toolStrictKey = "agenticopenai-tool-strict"
+
+// WithToolStrict returns a copy of tool with strict mode set for the Responses API.
+// Strict mode defaults to false. When enabled, the caller must provide a
+// strict-compatible schema. The schema is forwarded without modification.
+func WithToolStrict(tool *schema.ToolInfo, strict bool) *schema.ToolInfo {
+	if tool == nil {
+		return nil
+	}
+	toolCopy := *tool
+	toolCopy.Extra = make(map[string]any, len(tool.Extra)+1)
+	maps.Copy(toolCopy.Extra, tool.Extra)
+	toolCopy.Extra[toolStrictKey] = strict
+	return &toolCopy
+}
+
 func toFunctionTools(functionTools []*schema.ToolInfo) ([]responses.ToolUnionParam, error) {
 	tools := make([]responses.ToolUnionParam, len(functionTools))
 	for i := range functionTools {
@@ -411,7 +428,10 @@ func toFunctionTool(ti *schema.ToolInfo) (*responses.FunctionToolParam, error) {
 		return nil, fmt.Errorf("failed to unmarshal JSON schema: %w", err)
 	}
 
+	// Omitting strict lets Responses normalize optional parameters into required ones.
+	strict, _ := ti.Extra[toolStrictKey].(bool)
 	return &responses.FunctionToolParam{
+		Strict:      param.NewOpt(strict),
 		Name:        ti.Name,
 		Description: newOpenaiStrOpt(ti.Desc),
 		Parameters:  params,
@@ -435,11 +455,15 @@ func fromFunctionTools(tools []responses.ToolUnion) ([]*schema.ToolInfo, error) 
 			return nil, fmt.Errorf("failed to unmarshal JSON schema from function tool: %w", err)
 		}
 
-		ret = append(ret, &schema.ToolInfo{
+		ti := &schema.ToolInfo{
 			Name:        t.Name,
 			Desc:        t.Description,
 			ParamsOneOf: schema.NewParamsOneOfByJSONSchema(params),
-		})
+		}
+		if t.Strict {
+			ti.Extra = map[string]any{toolStrictKey: true}
+		}
+		ret = append(ret, ti)
 	}
 	return ret, nil
 }
