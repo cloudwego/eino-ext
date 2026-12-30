@@ -345,9 +345,15 @@ func TestModelPrePopulateConfig(t *testing.T) {
 		err := m.prePopulateConfig(req, opts, specOpts)
 		assert.NoError(t, err)
 		assert.Equal(t, "m2", req.Model)
-		assert.InDelta(t, 0.9, *req.TopP, 1e-6)
+		assert.Equal(t, 0.9, *req.TopP)
+		assert.Equal(t, 0.7, *req.Temperature)
 		assert.Equal(t, responses.ThinkingType_enabled, *req.Thinking.Type)
 		assert.Equal(t, responses.ResponsesServiceTier_default, *req.ServiceTier)
+
+		raw, err := sonic.MarshalString(req)
+		assert.NoError(t, err)
+		assert.Contains(t, raw, `"temperature":0.7`)
+		assert.Contains(t, raw, `"top_p":0.9`)
 	})
 }
 
