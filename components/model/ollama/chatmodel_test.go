@@ -18,6 +18,7 @@ package ollama
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -319,6 +320,29 @@ func TestWithTools(t *testing.T) {
 	assert.Nil(t, err)
 	assert.Equal(t, "test model", ncm.(*ChatModel).config.Model)
 	assert.Equal(t, "test tool name", ncm.(*ChatModel).tools[0].Name)
+}
+
+func TestParseJSONToObjectPreservesToolArgumentNumbers(t *testing.T) {
+	const args = `{"id":9007199254740993,"items":[{"id":9223372036854775807},1.25]}`
+	got, err := parseJSONToObject(args + " \t\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != args {
+		t.Fatalf("re-encoded tool arguments = %s, want %s", encoded, args)
+	}
+}
+
+func TestParseJSONToObjectRejectsTrailingData(t *testing.T) {
+	for _, args := range []string{`{} {}`, `{}junk`} {
+		if _, err := parseJSONToObject(args); err == nil {
+			t.Errorf("parseJSONToObject(%q) succeeded, want error", args)
+		}
+	}
 }
 
 func Test_toOllamaMessage(t *testing.T) {
