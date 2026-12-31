@@ -156,6 +156,10 @@ propagation.
 
 Use `MaskFunc` before exporting production inputs and outputs that may contain secrets or personal data.
 
+Named tool spans include `gen_ai.tool.name`. Set `Config.ExportToolPayloadAttributes`
+to also export `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`.
+Those attributes use the same masking and size limits as observation inputs and outputs.
+
 ## Migrating from v1
 
 The v1 callback remains available at `github.com/cloudwego/eino-ext/callbacks/langfuse`.
