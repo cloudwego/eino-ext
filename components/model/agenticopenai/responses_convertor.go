@@ -61,7 +61,7 @@ func toSystemRoleInputItems(msg *schema.AgenticMessage) (items []responses.Respo
 	return items, nil
 }
 
-func toAssistantRoleInputItems(msg *schema.AgenticMessage) (items []responses.ResponseInputItemUnionParam, err error) {
+func toAssistantRoleInputItems(msg *schema.AgenticMessage, defaultStrict *bool) (items []responses.ResponseInputItemUnionParam, err error) {
 	items = make([]responses.ResponseInputItemUnionParam, 0, len(msg.ContentBlocks))
 
 	isSelfGenerated := isSelfGeneratedMessage(msg)
@@ -101,7 +101,7 @@ func toAssistantRoleInputItems(msg *schema.AgenticMessage) (items []responses.Re
 			}
 
 		case schema.ContentBlockTypeServerToolResult:
-			item, err = serverToolResultToInputItem(block)
+			item, err = serverToolResultToInputItem(block, defaultStrict)
 			if err != nil {
 				return nil, fmt.Errorf("failed to convert server tool result to input item: %w", err)
 			}
@@ -525,7 +525,7 @@ func pairImageGenerationToolCallItems(items []responses.ResponseInputItemUnionPa
 	return newItems, nil
 }
 
-func toUserRoleInputItems(msg *schema.AgenticMessage) (items []responses.ResponseInputItemUnionParam, err error) {
+func toUserRoleInputItems(msg *schema.AgenticMessage, defaultStrict *bool) (items []responses.ResponseInputItemUnionParam, err error) {
 	items = make([]responses.ResponseInputItemUnionParam, 0, len(msg.ContentBlocks))
 
 	for _, block := range msg.ContentBlocks {
@@ -557,7 +557,7 @@ func toUserRoleInputItems(msg *schema.AgenticMessage) (items []responses.Respons
 			}
 
 		case schema.ContentBlockTypeToolSearchResult:
-			item, err = toolSearchToolResultBlockToInputItem(block.ToolSearchFunctionToolResult)
+			item, err = toolSearchToolResultBlockToInputItem(block.ToolSearchFunctionToolResult, defaultStrict)
 			if err != nil {
 				return nil, fmt.Errorf("failed to convert tool search function tool result to input item: %w", err)
 			}
@@ -675,11 +675,11 @@ func userInputFileToInputItem(role responses.EasyInputMessageRole, block *schema
 	return item, nil
 }
 
-func toolSearchToolResultBlockToInputItem(block *schema.ToolSearchFunctionToolResult) (item responses.ResponseInputItemUnionParam, err error) {
+func toolSearchToolResultBlockToInputItem(block *schema.ToolSearchFunctionToolResult, defaultStrict *bool) (item responses.ResponseInputItemUnionParam, err error) {
 	if block.Result == nil {
 		return item, fmt.Errorf("tool search result should not be nil")
 	}
-	tools, err := toDeferredFunctionTools(block.Result.Tools)
+	tools, err := toDeferredFunctionTools(block.Result.Tools, defaultStrict)
 	if err != nil {
 		return item, err
 	}
@@ -1125,7 +1125,7 @@ func getToolSearchCallActionParam(ts *ToolSearchArguments) (*responses.ResponseI
 	}, nil
 }
 
-func serverToolResultToInputItem(block *schema.ContentBlock) (item responses.ResponseInputItemUnionParam, err error) {
+func serverToolResultToInputItem(block *schema.ContentBlock, defaultStrict *bool) (item responses.ResponseInputItemUnionParam, err error) {
 	content := block.ServerToolResult
 	result, err := getServerToolResult(content)
 	if err != nil {
@@ -1144,7 +1144,7 @@ func serverToolResultToInputItem(block *schema.ContentBlock) (item responses.Res
 	case result.Shell != nil:
 		return shellToolResultToInputItem(result.Shell, block)
 	case result.ToolSearch != nil:
-		return toolSearchToolResultToInputItem(result.ToolSearch, content.CallID, block)
+		return toolSearchToolResultToInputItem(result.ToolSearch, content.CallID, block, defaultStrict)
 	default:
 		return item, fmt.Errorf("server tool result is nil")
 	}
@@ -1168,11 +1168,11 @@ func toolSearchToolCallToInputItem(args *ToolSearchArguments, callID string, blo
 	}, nil
 }
 
-func toolSearchToolResultToInputItem(result *ToolSearchResult, callID string, block *schema.ContentBlock) (item responses.ResponseInputItemUnionParam, err error) {
+func toolSearchToolResultToInputItem(result *ToolSearchResult, callID string, block *schema.ContentBlock, defaultStrict *bool) (item responses.ResponseInputItemUnionParam, err error) {
 	id, _ := getItemID(block)
 	status, _ := GetItemStatus(block)
 
-	action, err := getToolSearchResultActionParam(result)
+	action, err := getToolSearchResultActionParam(result, defaultStrict)
 	if err != nil {
 		return item, err
 	}
@@ -1368,8 +1368,8 @@ func shellToolResultToInputItem(result *ShellResult, block *schema.ContentBlock)
 	return item, nil
 }
 
-func getToolSearchResultActionParam(ts *ToolSearchResult) (*responses.ResponseToolSearchOutputItemParam, error) {
-	tools, err := toDeferredFunctionTools(ts.Tools)
+func getToolSearchResultActionParam(ts *ToolSearchResult, defaultStrict *bool) (*responses.ResponseToolSearchOutputItemParam, error) {
+	tools, err := toDeferredFunctionTools(ts.Tools, defaultStrict)
 	if err != nil {
 		return nil, err
 	}

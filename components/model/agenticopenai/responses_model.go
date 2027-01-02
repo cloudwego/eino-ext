@@ -19,6 +19,7 @@ package agenticopenai
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"runtime/debug"
 	"time"
@@ -106,6 +107,11 @@ type ResponsesConfig struct {
 	// ParallelToolCalls specifies whether to allow multiple tool calls in a single turn.
 	// Optional.
 	ParallelToolCalls *bool
+
+	// ToolStrict controls strict schema validation for function tools.
+	// By default, the model sends strict=false to preserve optional parameters.
+	// WithToolStrict overrides this setting for an individual tool.
+	ToolStrict *bool
 
 	// Include specifies a list of additional fields to include in the response.
 	// Optional.
@@ -214,6 +220,7 @@ func buildClient(config *ResponsesConfig) (*ResponsesModel, error) {
 		store:                config.Store,
 		maxToolCalls:         config.MaxToolCalls,
 		parallelToolCalls:    config.ParallelToolCalls,
+		toolStrict:           config.ToolStrict,
 		include:              config.Include,
 		truncation:           config.Truncation,
 		enableAutoCache:      config.EnableAutoCache,
@@ -238,6 +245,7 @@ type ResponsesModel struct {
 	store                *bool
 	maxToolCalls         *int
 	parallelToolCalls    *bool
+	toolStrict           *bool
 	include              []responses.ResponseIncludable
 	truncation           *responses.ResponseNewParamsTruncation
 	enableAutoCache      bool
@@ -380,10 +388,25 @@ func toCallbackConfig(req *responses.ResponseNewParams) *model.AgenticConfig {
 	}
 }
 
-func toFunctionTools(functionTools []*schema.ToolInfo) ([]responses.ToolUnionParam, error) {
+const toolStrictKey = "openai-tool-strict"
+
+// WithToolStrict returns a copy of tool with a strict validation override for
+// the Responses API. The original ToolInfo and its Extra map are unchanged.
+func WithToolStrict(tool *schema.ToolInfo, strict bool) *schema.ToolInfo {
+	if tool == nil {
+		return nil
+	}
+	toolCopy := *tool
+	toolCopy.Extra = make(map[string]any, len(tool.Extra)+1)
+	maps.Copy(toolCopy.Extra, tool.Extra)
+	toolCopy.Extra[toolStrictKey] = strict
+	return &toolCopy
+}
+
+func toFunctionTools(functionTools []*schema.ToolInfo, defaultStrict *bool) ([]responses.ToolUnionParam, error) {
 	tools := make([]responses.ToolUnionParam, len(functionTools))
 	for i := range functionTools {
-		ft, err := toFunctionTool(functionTools[i])
+		ft, err := toFunctionTool(functionTools[i], defaultStrict)
 		if err != nil {
 			return nil, err
 		}
@@ -394,7 +417,7 @@ func toFunctionTools(functionTools []*schema.ToolInfo) ([]responses.ToolUnionPar
 	return tools, nil
 }
 
-func toFunctionTool(ti *schema.ToolInfo) (*responses.FunctionToolParam, error) {
+func toFunctionTool(ti *schema.ToolInfo, defaultStrict *bool) (*responses.FunctionToolParam, error) {
 	paramsJSONSchema, err := ti.ParamsOneOf.ToJSONSchema()
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert tool parameters to JSON schema: %w", err)
@@ -411,10 +434,16 @@ func toFunctionTool(ti *schema.ToolInfo) (*responses.FunctionToolParam, error) {
 		return nil, fmt.Errorf("failed to unmarshal JSON schema: %w", err)
 	}
 
+	// Responses may normalize optional parameters into required ones if strict is omitted.
+	strict, ok := ti.Extra[toolStrictKey].(bool)
+	if !ok {
+		strict = defaultStrict != nil && *defaultStrict
+	}
 	return &responses.FunctionToolParam{
 		Name:        ti.Name,
 		Description: newOpenaiStrOpt(ti.Desc),
 		Parameters:  params,
+		Strict:      param.NewOpt(strict),
 	}, nil
 }
 
@@ -435,17 +464,21 @@ func fromFunctionTools(tools []responses.ToolUnion) ([]*schema.ToolInfo, error) 
 			return nil, fmt.Errorf("failed to unmarshal JSON schema from function tool: %w", err)
 		}
 
-		ret = append(ret, &schema.ToolInfo{
+		ti := &schema.ToolInfo{
 			Name:        t.Name,
 			Desc:        t.Description,
 			ParamsOneOf: schema.NewParamsOneOfByJSONSchema(params),
-		})
+		}
+		if t.JSON.Strict.Valid() || t.Strict {
+			ti.Extra = map[string]any{toolStrictKey: t.Strict}
+		}
+		ret = append(ret, ti)
 	}
 	return ret, nil
 }
 
-func toDeferredFunctionTools(tools []*schema.ToolInfo) ([]responses.ToolUnionParam, error) {
-	toolParams, err := toFunctionTools(tools)
+func toDeferredFunctionTools(tools []*schema.ToolInfo, defaultStrict *bool) ([]responses.ToolUnionParam, error) {
+	toolParams, err := toFunctionTools(tools, defaultStrict)
 	if err != nil {
 		return nil, err
 	}
@@ -687,13 +720,13 @@ func (m *ResponsesModel) populateInput(in []*schema.AgenticMessage, responseReq 
 
 		switch msg.Role {
 		case schema.AgenticRoleTypeUser:
-			inputItems, err = toUserRoleInputItems(msg)
+			inputItems, err = toUserRoleInputItems(msg, m.toolStrict)
 			if err != nil {
 				return err
 			}
 
 		case schema.AgenticRoleTypeAssistant:
-			inputItems, err = toAssistantRoleInputItems(msg)
+			inputItems, err = toAssistantRoleInputItems(msg, m.toolStrict)
 			if err != nil {
 				return err
 			}
@@ -809,7 +842,7 @@ func toAllowedTools(tools []*schema.AllowedTool) ([]map[string]any, error) {
 func (m *ResponsesModel) populateTools(responseReq *responses.ResponseNewParams, options *model.Options, specOptions *options) (err error) {
 	var functionTools []responses.ToolUnionParam
 	if options.Tools != nil {
-		functionTools, err = toFunctionTools(options.Tools)
+		functionTools, err = toFunctionTools(options.Tools, m.toolStrict)
 		if err != nil {
 			return err
 		}
@@ -817,7 +850,7 @@ func (m *ResponsesModel) populateTools(responseReq *responses.ResponseNewParams,
 
 	if len(options.DeferredTools) > 0 {
 		var deferredTools []responses.ToolUnionParam
-		deferredTools, err = toDeferredFunctionTools(options.DeferredTools)
+		deferredTools, err = toDeferredFunctionTools(options.DeferredTools, m.toolStrict)
 		if err != nil {
 			return err
 		}
@@ -831,7 +864,7 @@ func (m *ResponsesModel) populateTools(responseReq *responses.ResponseNewParams,
 
 	if options.ToolSearchTool != nil {
 		var ft *responses.FunctionToolParam
-		ft, err = toFunctionTool(options.ToolSearchTool)
+		ft, err = toFunctionTool(options.ToolSearchTool, m.toolStrict)
 		if err != nil {
 			return fmt.Errorf("failed to convert tool search tool: %w", err)
 		}
