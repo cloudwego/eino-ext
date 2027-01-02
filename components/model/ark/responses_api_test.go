@@ -1978,8 +1978,8 @@ func TestEncryptedStreamTextPartsDoNotRepeatDoneText(t *testing.T) {
 	item := `{"type":"message","id":"m1","role":"assistant","content":[{"type":"output_text","text":"hello"},{"type":"output_text","text":"world"}]}`
 	chunks := readEncryptedChunks(t, []string{
 		`{"type":"response.output_text.delta","output_index":0,"content_index":0,"item_id":"m1","delta":""}`,
-		`{"type":"response.output_text.delta","output_index":0,"content_index":0,"item_id":"m1","delta":"hel"}`,
-		`{"type":"response.output_text.delta","output_index":0,"content_index":0,"item_id":"m1","delta":"lo"}`,
+		`{"type":"response.output_text.delta","output_index":0,"content_index":0,"item_id":"m1","delta":"hell"}`,
+		`{"type":"response.output_text.delta","output_index":0,"content_index":0,"item_id":"m1","delta":"o"}`,
 		`{"type":"response.output_text.delta","output_index":0,"content_index":1,"item_id":"m1","delta":"world"}`,
 		`{"type":"response.output_text.delta","output_index":0,"content_index":1,"item_id":"m1","delta":""}`,
 		`{"type":"response.output_item.done","output_index":0,"item":` + item + `}`,

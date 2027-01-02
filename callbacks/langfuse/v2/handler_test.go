@@ -32,6 +32,7 @@ import (
 	"github.com/cloudwego/eino/callbacks"
 	"github.com/cloudwego/eino/components"
 	"github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
 	"go.opentelemetry.io/otel/attribute"
@@ -235,6 +236,83 @@ func TestHandlerExportsLangfuseV4RootAndGeneration(t *testing.T) {
 	assertInt64Attribute(t, generationAttrs, "gen_ai.usage.output_tokens", 20)
 	assertInt64Attribute(t, generationAttrs, "gen_ai.usage.cache_read.input_tokens", 2)
 	assertInt64Attribute(t, generationAttrs, "gen_ai.usage.reasoning.output_tokens", 5)
+}
+
+func TestHandlerExportsToolSpanAttributes(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		export      bool
+		stream      bool
+		structured  *schema.ToolResult
+		wantPayload string
+	}{
+		{name: "default"},
+		{name: "enabled", export: true, wantPayload: `{"count":1}`},
+		{name: "stream", export: true, stream: true, wantPayload: `{"count":2}`},
+		{
+			name:   "structured",
+			export: true,
+			structured: &schema.ToolResult{Parts: []schema.ToolOutputPart{
+				{Type: schema.ToolPartTypeText, Text: "private-value"},
+			}},
+			wantPayload: `{"parts":[{"type":"text","text":"redacted"}]}`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			exporter := tracetest.NewInMemoryExporter()
+			handler, err := NewHandler(ctx, &Config{
+				SpanExporter:                exporter,
+				ExportToolPayloadAttributes: tt.export,
+				MaskFunc: func(value string) string {
+					return strings.ReplaceAll(value, "private-value", "redacted")
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := handler.Shutdown(ctx); err != nil {
+					t.Error(err)
+				}
+			})
+
+			info := &callbacks.RunInfo{Name: "read_evidence", Component: components.ComponentOfTool}
+			if tt.stream {
+				input := schema.StreamReaderFromArray([]callbacks.CallbackInput{
+					&tool.CallbackInput{ArgumentsInJSON: `{"query":`}, `"private-value"}`,
+				})
+				toolCtx := handler.OnStartWithStreamInput(ctx, info, input)
+				output := schema.StreamReaderFromArray([]callbacks.CallbackOutput{
+					&tool.CallbackOutput{Response: `{"count":`}, "2}",
+				})
+				handler.OnEndWithStreamOutput(toolCtx, info, output)
+			} else {
+				toolCtx := handler.OnStart(ctx, info, &tool.CallbackInput{ArgumentsInJSON: `{"query":"private-value"}`})
+				output := &tool.CallbackOutput{Response: `{"count":1}`}
+				if tt.structured != nil {
+					output = &tool.CallbackOutput{ToolOutput: tt.structured}
+				}
+				handler.OnEnd(toolCtx, info, output)
+			}
+			if err := handler.Flush(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			attrs := attributesByKey(spanByName(t, exporter.GetSpans(), info.Name).Attributes)
+			assertStringAttribute(t, attrs, "gen_ai.tool.name", info.Name)
+			if tt.export {
+				assertStringAttribute(t, attrs, "gen_ai.tool.call.arguments", `{"query":"redacted"}`)
+				assertStringAttribute(t, attrs, "gen_ai.tool.call.result", tt.wantPayload)
+			} else {
+				for _, key := range []string{"gen_ai.tool.call.arguments", "gen_ai.tool.call.result"} {
+					if _, exists := attrs[key]; exists {
+						t.Errorf("unexpected attribute %s with payload export disabled", key)
+					}
+				}
+			}
+		})
+	}
 }
 
 func TestHandlerCollectsStreamingGenerationBeforeExport(t *testing.T) {

@@ -129,6 +129,9 @@ RetryConfig: &langfuse.RetryConfig{
 
 生产环境建议配置 `MaskFunc`，在导出前处理可能包含密钥或个人数据的 input/output。
 
+有名称的工具 span 会记录 `gen_ai.tool.name`。开启 `Config.ExportToolPayloadAttributes` 后，还会导出
+`gen_ai.tool.call.arguments` 和 `gen_ai.tool.call.result`。这些属性沿用观测输入和输出的脱敏函数与大小限制。
+
 ## 从 v1 迁移
 
 v1 callback 继续保留在 `github.com/cloudwego/eino-ext/callbacks/langfuse`。v2 module 改用 Langfuse OTLP ingestion API，并有意使用 `NewHandler`、`StartTrace`、`EndTrace`、`Flush` 和 `Shutdown` 取代旧的 `NewLangfuseHandler`、`SetTrace` 和 `UpdateTraceOutput` 生命周期。OTLP span 导出后不可修改，请保留 `StartTrace` 返回的 context，并通过 `EndTrace` 提交最终 output。

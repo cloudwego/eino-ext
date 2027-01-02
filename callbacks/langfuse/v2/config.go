@@ -86,6 +86,10 @@ type Config struct {
 	// components outside an Agent and named business Lambdas are always retained.
 	CollapseAgentInternalSpans bool
 
+	// ExportToolPayloadAttributes adds OpenTelemetry GenAI tool arguments and
+	// results to tool spans, subject to the existing masking and size limits.
+	ExportToolPayloadAttributes bool
+
 	MaxQueueSize       int
 	MaxExportBatchSize int
 	BatchTimeout       time.Duration
@@ -125,6 +129,7 @@ type CallbackHandler struct {
 	prepare                    func(string) string
 	maxSpanAttributeBytes      int
 	collapseAgentInternalSpans bool
+	exportToolPayloads         bool
 	traceDefaults              traceOptions
 	async                      asyncGroup
 	activeTraceRun             traceRunRegistry
@@ -214,6 +219,7 @@ func NewHandler(ctx context.Context, cfg *Config) (*CallbackHandler, error) {
 		prepare:                    newValuePreparer(cfg.MaskFunc, maxLength, losses),
 		maxSpanAttributeBytes:      maxSpanAttributeBytes,
 		collapseAgentInternalSpans: cfg.CollapseAgentInternalSpans,
+		exportToolPayloads:         cfg.ExportToolPayloadAttributes,
 		traceDefaults: traceOptions{
 			Name:        cfg.Name,
 			UserID:      cfg.UserID,

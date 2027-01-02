@@ -297,7 +297,16 @@ func (c *CallbackHandler) setInput(state *spanState, info *callbacks.RunInfo, in
 		setMetadata(state.attributes.setString, extra, c.losses)
 		return serialized
 	}
-	return c.setJSONAttribute(state, "langfuse.observation.input", collapseValues(inputs))
+	serialized := c.setJSONAttribute(state, "langfuse.observation.input", collapseValues(inputs))
+	if info.Component == components.ComponentOfTool {
+		state.attributes.setString("gen_ai.tool.name", info.Name)
+		if c.exportToolPayloads {
+			if arguments := toolCallArguments(inputs); arguments != nil {
+				c.setJSONAttribute(state, "gen_ai.tool.call.arguments", arguments)
+			}
+		}
+	}
+	return serialized
 }
 
 func (c *CallbackHandler) setOutput(state *spanState, info *callbacks.RunInfo, outputs []callbacks.CallbackOutput, completionStart time.Time) string {
@@ -316,7 +325,13 @@ func (c *CallbackHandler) setOutput(state *spanState, info *callbacks.RunInfo, o
 		}
 		return serialized
 	}
-	return c.setJSONAttribute(state, "langfuse.observation.output", collapseValues(outputs))
+	serialized := c.setJSONAttribute(state, "langfuse.observation.output", collapseValues(outputs))
+	if info.Component == components.ComponentOfTool && c.exportToolPayloads {
+		if result := toolCallResult(outputs); result != nil {
+			c.setJSONAttribute(state, "gen_ai.tool.call.result", result)
+		}
+	}
+	return serialized
 }
 
 func (c *CallbackHandler) setJSONAttribute(state *spanState, key string, value any) string {
